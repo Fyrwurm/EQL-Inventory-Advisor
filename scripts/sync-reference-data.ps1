@@ -155,7 +155,77 @@ $raceItems = @(
 foreach ($ri in $raceItems) {
     Add-Entry -Map $raceMap -ItemName $ri.Item -Detail $ri.Race
 }
-Write-Host "  Race Unlock items: $($raceMap.Count)"
+
+Write-Host "Fetching Alanna's Race Unlock Guide from eqlwiki.com..."
+try {
+    $alannaResp = Invoke-RestMethod -Uri "https://eqlwiki.com/api.php?action=parse&page=User:Alanna/Alanna%27s_Race_Unlock_Guide&prop=wikitext&format=json" -Headers $headers -TimeoutSec 30
+    $alannaWt = $alannaResp.parse.wikitext.'*'
+    if ($alannaWt) {
+        # Split into top-level == Section == blocks
+        $sectionMatches = [regex]::Matches($alannaWt, '(?m)^==\s*([^=]+?)\s*==\s*$')
+        $candidateByTitle = @{} # title -> HashSet of race names
+        for ($i = 0; $i -lt $sectionMatches.Count; $i++) {
+            $raceTitle = $sectionMatches[$i].Groups[1].Value.Trim()
+            if ($raceTitle -eq 'Introduction') { continue }
+            $start = $sectionMatches[$i].Index + $sectionMatches[$i].Length
+            $end = if ($i + 1 -lt $sectionMatches.Count) { $sectionMatches[$i + 1].Index } else { $alannaWt.Length }
+            $secBody = $alannaWt.Substring($start, $end - $start)
+            foreach ($lm in [regex]::Matches($secBody, '\[\[([^\]|#]+)(?:\|[^\]]+)?\]\]')) {
+                $pageTitle = $lm.Groups[1].Value.Trim()
+                if ($pageTitle -match '^(Category|File|Image|User|Template|Special):') { continue }
+                if (-not $candidateByTitle.ContainsKey($pageTitle)) {
+                    $candidateByTitle[$pageTitle] = [System.Collections.Generic.HashSet[string]]::new()
+                }
+                [void]$candidateByTitle[$pageTitle].Add($raceTitle)
+            }
+        }
+
+        # Batch-verify which linked pages are actual Items (Category:Items) on eqlwiki.com
+        $allTitles = @($candidateByTitle.Keys)
+        $batchSize = 40
+        $alannaItemCount = 0
+        for ($i = 0; $i -lt $allTitles.Count; $i += $batchSize) {
+            $batch = $allTitles[$i..([Math]::Min($i + $batchSize - 1, $allTitles.Count - 1))]
+            $titlesParam = [System.Uri]::EscapeDataString(($batch -join '|'))
+            $qUrl = "https://eqlwiki.com/api.php?action=query&prop=categories&cllimit=500&redirects=1&titles=$titlesParam&format=json"
+            $qResp = Invoke-RestMethod -Uri $qUrl -Headers $headers -TimeoutSec 30
+
+            # Build normalized + redirect maps
+            $normMap = @{}
+            foreach ($n in $qResp.query.normalized) { $normMap[$n.from] = $n.to }
+            $redirMap = @{}
+            foreach ($rd in $qResp.query.redirects) { $redirMap[$rd.from] = $rd.to }
+
+            $itemPages = @{}
+            foreach ($pProp in $qResp.query.pages.PSObject.Properties) {
+                $pg = $pProp.Value
+                $cats = @($pg.categories | ForEach-Object { $_.title })
+                if ($cats -contains 'Category:Items') {
+                    $itemPages[$pg.title] = $true
+                }
+            }
+
+            foreach ($origTitle in $batch) {
+                $resolved = if ($normMap.ContainsKey($origTitle)) { $normMap[$origTitle] } else { $origTitle }
+                $hops = 0
+                while ($redirMap.ContainsKey($resolved) -and $hops -lt 5) {
+                    $resolved = $redirMap[$resolved]
+                    $hops++
+                }
+                if ($itemPages.ContainsKey($resolved)) {
+                    $alannaItemCount++
+                    foreach ($rn in $candidateByTitle[$origTitle]) {
+                        Add-Entry -Map $raceMap -ItemName $resolved -Detail "$rn (Alanna's Guide)"
+                    }
+                }
+            }
+        }
+        Write-Host "  Alanna's Guide verified item links: $alannaItemCount"
+    }
+} catch {
+    Write-Warning "Failed to fetch Alanna's Race Unlock Guide: $($_.Exception.Message)"
+}
+Write-Host "  Total Race Unlock items: $($raceMap.Count)"
 
 Write-Host "Fetching Tradeskill guides..."
 $tsMap = @{}
@@ -221,6 +291,7 @@ $payload = [ordered]@{
         'https://eqlegendstools.com/plane-of-sky-quests/',
         'https://eqlegendstools.com/epic-quests/',
         'https://eqlegendstools.com/races/',
+        'https://eqlwiki.com/User:Alanna/Alanna%27s_Race_Unlock_Guide',
         'https://eqlegendstools.com/tradeskills/'
     )
     counts      = [ordered]@{
