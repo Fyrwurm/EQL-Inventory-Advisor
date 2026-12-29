@@ -5,9 +5,8 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
-  // Optional: set to your deployed Cloudflare Worker URL (e.g. 'https://eql-inventory-proxy.<subdomain>.workers.dev')
-  // Leave blank to auto-detect local mode (/local-api) when running start-local.bat.
-  const PROXY_BASE_URL = '';
+  // Deployed Cloudflare Worker URL for automatic P99 + Lucy + Allakhazam cross-referencing on GitHub Pages
+  const PROXY_BASE_URL = 'https://eql-inventory-proxy.troyprice7.workers.dev';
   const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v8';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
