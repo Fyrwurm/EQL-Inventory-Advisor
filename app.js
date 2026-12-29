@@ -4,7 +4,7 @@
   const WIKI_API = 'https://eqlwiki.com/api.php';
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v1';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v2';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
@@ -380,10 +380,13 @@
     const quests = extractSectionLinks('Related_quests');
     const tradeskills = extractSectionLinks('Tradeskill_recipes');
 
-    // Supplement tradeskills from categories (e.g. "Baking Ingredient", "Alchemy Ingredient")
+    // Supplement tradeskills & quests from wiki categories (e.g. "Baking Ingredient", "Tradeskill Containers", "Quest Items")
     for (const cat of categories) {
-      if (/Ingredient$/i.test(cat) && !tradeskills.includes(cat)) {
+      if ((/Ingredient$/i.test(cat) || /Tradeskill/i.test(cat)) && !tradeskills.includes(cat)) {
         tradeskills.push(cat);
+      }
+      if (/^Quest Items?$/i.test(cat) && quests.length === 0) {
+        quests.push(cat);
       }
     }
 
@@ -478,6 +481,19 @@
     const quests = extractSectionLinks('Related_quests');
     const tradeskills = extractSectionLinks('Tradeskill_recipes');
 
+    // Also inspect P99 categories (#catlinks) for Tradeskill Containers / Ingredients / Quest Items / Effects
+    const p99Categories = [...doc.querySelectorAll('#catlinks a, .catlinks a')]
+      .map(a => (a.textContent || '').trim())
+      .filter(Boolean);
+    for (const cat of p99Categories) {
+      if ((/Ingredient$/i.test(cat) || /Tradeskill/i.test(cat)) && !tradeskills.includes(cat)) {
+        tradeskills.push(cat);
+      }
+      if (/^Quest Items?$/i.test(cat) && quests.length === 0) {
+        quests.push(cat);
+      }
+    }
+
     // Extract Effect lines from the item stats box text
     const effects = [];
     const contentEl = doc.getElementById('mw-content-text') || doc.body;
@@ -487,6 +503,13 @@
       if (m) {
         const cleaned = m[1].replace(/\s+/g, ' ').trim();
         if (cleaned && !effects.includes(cleaned)) effects.push(cleaned);
+      }
+    }
+    if (effects.length === 0) {
+      for (const cat of p99Categories) {
+        if (/Worn Effects|Clickies|Focus Effect/i.test(cat) && !effects.includes(cat)) {
+          effects.push(cat);
+        }
       }
     }
 
