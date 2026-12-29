@@ -95,16 +95,84 @@
   function locationBucket(loc) {
     if (!loc) return 'Other';
     const base = loc.split('-')[0].trim();
-    if (/^General\s*\d+/i.test(base)) return 'General Bags';
+    if (/^General\s*\d+/i.test(base)) return 'Bags';
     if (/^Bank\s*\d+/i.test(base)) return 'Bank';
     if (/^SharedBank/i.test(base)) return 'Shared Bank';
-    if (/^Hoard/i.test(base)) return 'Hoard';
-    if (/^Personal/i.test(base)) return 'Personal';
+    if (/^Hoard/i.test(base)) return "Dragon's Hoard";
+    if (/^Personal/i.test(base)) return 'Tradeskill Depot';
     if (/^Equipment/i.test(base)) return 'Equipment';
     if (/^Augmentation/i.test(base)) return 'Augmentation';
     if (/^Activated/i.test(base)) return 'Activated';
     if (/^KeyRing/i.test(base)) return 'KeyRing';
     return 'Equipped';
+  }
+
+  function formatLocation(loc, isExaltation) {
+    if (!loc) return '';
+    const raw = loc.trim();
+
+    // General <N>-Slot<M>-Slot<Aug> (exaltation slotted in bag item)
+    let m = raw.match(/^General\s*(\d+)-Slot\s*(\d+)-Slot\s*\d+$/i);
+    if (m) return `Bag ${m[1]} - Slot ${m[2]} (Exaltation)`;
+
+    // General <N>-Slot<M> -> Bag <N> - Slot <M>
+    m = raw.match(/^General\s*(\d+)-Slot\s*(\d+)$/i);
+    if (m) return `Bag ${m[1]} - Slot ${m[2]}`;
+
+    // General <N> -> Bag <N>
+    m = raw.match(/^General\s*(\d+)$/i);
+    if (m) return `Bag ${m[1]}`;
+
+    // Bank<N>-Slot<M>-Slot<Aug> (exaltation slotted in banked item)
+    m = raw.match(/^Bank\s*(\d+)-Slot\s*(\d+)-Slot\s*\d+$/i);
+    if (m) return `Bank ${m[1]} - Slot ${m[2]} (Exaltation)`;
+
+    // Bank<N>-Slot<M> -> Bank <N> - Slot <M>
+    m = raw.match(/^Bank\s*(\d+)-Slot\s*(\d+)$/i);
+    if (m) return `Bank ${m[1]} - Slot ${m[2]}`;
+
+    // Bank<N> -> Bank <N>
+    m = raw.match(/^Bank\s*(\d+)$/i);
+    if (m) return `Bank ${m[1]}`;
+
+    // SharedBank<N>-Slot<M> -> Shared Bank <N> - Slot <M>
+    m = raw.match(/^SharedBank\s*(\d+)-Slot\s*(\d+)$/i);
+    if (m) return `Shared Bank ${m[1]} - Slot ${m[2]}`;
+
+    m = raw.match(/^SharedBank\s*(\d+)$/i);
+    if (m) return `Shared Bank ${m[1]}`;
+
+    // Personal-Depot<N> -> Tradeskill <N>
+    m = raw.match(/^Personal-Depot\s*(\d+)$/i);
+    if (m) return `Tradeskill ${m[1]}`;
+
+    // Hoard <N> -> Dragon's Hoard <N>
+    m = raw.match(/^Hoard\s*(\d+)$/i);
+    if (m) return `Dragon's Hoard ${m[1]}`;
+
+    // Equipped aug/exaltation slot e.g. Head-Slot7, Primary-Slot10 -> Equipped - Head (Exaltation)
+    m = raw.match(/^([A-Za-z ]+)-Slot\s*(\d+)$/i);
+    if (m) {
+      const slotName = m[1].trim();
+      return isExaltation ? `Equipped - ${slotName} (Exaltation)` : `Equipped - ${slotName} - Slot ${m[2]}`;
+    }
+
+    // Standard equipped gear slots (Head, Chest, Primary, Ear, etc.) -> Equipped - <Slot>
+    const bucket = locationBucket(raw);
+    if (bucket === 'Equipped') {
+      return isExaltation ? `Equipped - ${raw} (Exaltation)` : `Equipped - ${raw}`;
+    }
+
+    return raw;
+  }
+
+  function formatGroupName(row) {
+    if (row.bucket === 'Equipped') return 'Equipped';
+    if (row.bucket === 'Tradeskill Depot') return 'Tradeskill Depot';
+    if (row.bucket === "Dragon's Hoard") return "Dragon's Hoard";
+    const m = row.displayLocation.match(/^(Bag \d+|Bank \d+|Shared Bank \d+)/);
+    if (m) return m[1];
+    return row.bucket;
   }
 
   function escapeHtml(str) {
@@ -216,9 +284,11 @@
 
       const baseName = normalizeItemName(name);
       const key = baseName.toLowerCase();
+      const isExaltation = /\(Exaltation\)\s*$/i.test(name);
       rows.push({
         idx: rows.length,
         location,
+        displayLocation: formatLocation(location, isExaltation),
         bucket: locationBucket(location),
         name,
         baseName,
@@ -227,7 +297,7 @@
         count,
         slots,
         isUpgraded: /\s+\+\d+$/.test(name),
-        isExaltation: /\(Exaltation\)\s*$/i.test(name),
+        isExaltation,
         isBagParent: bagParentLocs.has(location.toLowerCase()),
         isDepotItem: /^Personal-Depot/i.test(location),
       });
@@ -956,7 +1026,7 @@
 
   function populateLocationFilter() {
     const buckets = new Set(state.rawRows.map(r => r.bucket));
-    const ordered = ['Equipped', 'General Bags', 'Bank', 'Shared Bank', 'Personal', 'Hoard', 'Equipment', 'Augmentation', 'Activated', 'KeyRing', 'Other']
+    const ordered = ['Equipped', 'Bags', 'Bank', 'Shared Bank', 'Tradeskill Depot', "Dragon's Hoard", 'Equipment', 'Augmentation', 'Activated', 'KeyRing', 'Other']
       .filter(b => buckets.has(b));
     el.locationSelect.innerHTML = '<option value="ALL">All Locations</option>' +
       ordered.map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
@@ -1003,7 +1073,7 @@
         if (!r.tags.includes(state.filterTag)) return false;
       }
       if (q) {
-        const hay = `${r.name} ${r.baseName} ${r.id} ${r.location} ${r.tags.join(' ')} ${r.details.join(' ')}`.toLowerCase();
+        const hay = `${r.name} ${r.baseName} ${r.id} ${r.location} ${r.displayLocation} ${r.tags.join(' ')} ${r.details.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1014,7 +1084,6 @@
     filtered.sort((a, b) => {
       switch (state.sortKey) {
         case 'name': return a.name.localeCompare(b.name) * dir;
-        case 'id': return (a.id - b.id) * dir;
         case 'count': return (a.count - b.count) * dir;
         case 'tags': {
           const ai = TAG_ORDER.indexOf(a.tags[0]);
@@ -1023,7 +1092,7 @@
         }
         case 'location':
         default:
-          return a.location.localeCompare(b.location, undefined, { numeric: true }) * dir || a.idx - b.idx;
+          return a.displayLocation.localeCompare(b.displayLocation, undefined, { numeric: true }) * dir || a.idx - b.idx;
       }
     });
 
@@ -1069,12 +1138,11 @@
     }
 
     return `<tr data-row-idx="${r.idx}">
-      <td class="loc-cell">${escapeHtml(r.location)}</td>
+      <td class="loc-cell">${escapeHtml(r.displayLocation)}</td>
       <td>
         <a class="item-name-main" href="${itemUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(r.name)}</a>
         ${normBadges.join('')}
       </td>
-      <td class="num">${r.id}</td>
       <td class="num">${r.count}</td>
       <td><div class="tags-cell">${tagsHtml}</div></td>
       <td class="details-cell">${detailsHtml}</td>
@@ -1111,7 +1179,7 @@
       el.groupedWrap.hidden = false;
       const groups = new Map();
       for (const r of rows) {
-        const container = r.location.split('-')[0].trim() || 'Other';
+        const container = formatGroupName(r);
         if (!groups.has(container)) groups.set(container, []);
         groups.get(container).push(r);
       }
@@ -1128,7 +1196,6 @@
                 <tr>
                   <th>Location</th>
                   <th>Item Name</th>
-                  <th class="num">ID</th>
                   <th class="num">Qty</th>
                   <th>Tags</th>
                   <th>Details / Why</th>
@@ -1150,7 +1217,7 @@
     const r = evaluateRow(raw);
 
     el.dlgTitle.textContent = r.name;
-    el.dlgSubtitle.textContent = `Location: ${r.location} · ID: ${r.id} · Qty: ${r.count}${r.baseName !== r.name ? ` · Evaluated as: "${r.baseName}"` : ''}`;
+    el.dlgSubtitle.textContent = `Location: ${r.displayLocation} · Qty: ${r.count}${r.baseName !== r.name ? ` · Evaluated as: "${r.baseName}"` : ''}`;
 
     const sections = [];
     sections.push(`<div class="dlg-section">
@@ -1211,7 +1278,7 @@
     const lines = [header.join(',')];
     for (const r of rows) {
       lines.push([
-        r.location,
+        r.displayLocation,
         r.bucket,
         r.name,
         r.baseName,
