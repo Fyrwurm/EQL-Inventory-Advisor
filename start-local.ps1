@@ -104,10 +104,37 @@ try {
                 $dmgVal = if ($html -match '\bDMG:\s*(\d+)') { [int]$Matches[1] } else { 0 }
                 $delayVal = if ($html -match 'Atk\s*Delay:\s*(\d+)') { [int]$Matches[1] } else { 0 }
                 $hasSlot = [bool]($html -match 'Slot:\s*[A-Z]')
+                $azUrl = ''
+                $azQuests = @()
+                if ($html -match 'everquest\.allakhazam\.com/db/item\.html\?item=(\d+)') {
+                    $azUrl = "https://everquest.allakhazam.com/db/item.html?item=$($Matches[1])"
+                    try {
+                        $azResp = Invoke-WebRequest -Uri $azUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'EQ-Legends-Inventory-Advisor/1.0' }
+                        $azHtml = $azResp.Content
+                        if ($azHtml -match 'This item is used in quests') {
+                            $hasQuestFlag = $true
+                            $qList = [System.Collections.Generic.List[string]]::new()
+                            foreach ($qm in [regex]::Matches($azHtml, '/db/quest(?:\.html\?quest=|/)(\d+)[^>]*>([^<]+)<')) {
+                                $qName = [System.Net.WebUtility]::HtmlDecode($qm.Groups[2].Value).Trim()
+                                if ($qName -and $qName -ne 'Quest Name' -and -not $qList.Contains($qName)) {
+                                    $qList.Add($qName)
+                                }
+                            }
+                            $azQuests = @($qList | Select-Object -First 8)
+                        }
+                        if ($azHtml -match 'This item can be used in tradeskills') {
+                            $hasTradeskillFlag = $true
+                        }
+                    } catch {
+                        # Ignore Allakhazam follow-up failures
+                    }
+                }
                 $bodyObj = @{
                     found          = $true
                     url            = $targetUrl
+                    allakhazamUrl  = $azUrl
                     questFlag      = $hasQuestFlag
+                    allakhazamQuests = $azQuests
                     tradeskillFlag = $hasTradeskillFlag
                     foodDrinkFlag  = $hasFoodDrink
                     containerFlag  = $hasContainer

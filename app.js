@@ -5,7 +5,7 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v5';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v6';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
@@ -813,8 +813,16 @@
     let isEquipment = Boolean(existing?.isEquipment || p99?.isEquipment);
 
     if (lucy?.found) {
-      if (lucy.questFlag && !quests.includes('Quest Item (Lucy)')) quests.push('Quest Item (Lucy)');
-      if (lucy.tradeskillFlag && !tradeskills.includes('Used in Tradeskills (Lucy)')) tradeskills.push('Used in Tradeskills (Lucy)');
+      if (Array.isArray(lucy.allakhazamQuests) && lucy.allakhazamQuests.length) {
+        for (const qn of lucy.allakhazamQuests) {
+          if (qn && !quests.includes(qn)) quests.push(qn);
+        }
+      } else if (lucy.questFlag && !quests.includes('Quest Item (Allakhazam/Lucy)')) {
+        quests.push('Quest Item (Allakhazam/Lucy)');
+      }
+      if (lucy.tradeskillFlag && !tradeskills.includes('Used in Tradeskills (Allakhazam/Lucy)')) {
+        tradeskills.push('Used in Tradeskills (Allakhazam/Lucy)');
+      }
       if (lucy.containerFlag) isContainer = true;
       if (lucy.foodDrinkFlag) isFoodDrink = true;
       if (!weaponDmg && lucy.weaponDmg) weaponDmg = lucy.weaponDmg;
@@ -853,6 +861,7 @@
       weaponDelay,
       weaponRatio,
       isEquipment,
+      allakhazamUrl: lucy?.allakhazamUrl || existing?.allakhazamUrl || '',
       fetchedAt: Date.now(),
     };
   }
@@ -1321,14 +1330,17 @@
     const wikiUrl = WIKI_BASE + slug;
     const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
     const lucyUrl = LUCY_BASE + encodeURIComponent(r.id);
+    const azDirectLink = r.wiki?.allakhazamUrl
+      ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(r.wiki.allakhazamUrl)}" target="_blank" rel="noopener">Allakhazam (Exact)</a>`
+      : `<a class="btn btn-secondary btn-sm" href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener">Allakhazam</a>`;
     sections.push(`<div class="dlg-section">
       <h3>External Links</h3>
       <div class="dlg-links">
         <a class="btn btn-secondary btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">Open on EQLWiki</a>
         <a class="btn btn-secondary btn-sm" href="${p99Url}" target="_blank" rel="noopener">Open on P99 Wiki</a>
         <a class="btn btn-secondary btn-sm" href="${lucyUrl}" target="_blank" rel="noopener">Lucy (ID ${r.id})</a>
+        ${azDirectLink}
         <a class="btn btn-secondary btn-sm" href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener">Search EQLWiki</a>
-        <a class="btn btn-secondary btn-sm" href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener">Allakhazam</a>
         <a class="btn btn-secondary btn-sm" href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener">Google</a>
       </div>
     </div>`);
