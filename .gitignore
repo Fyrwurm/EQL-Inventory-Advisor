@@ -1,0 +1,10 @@
+# Never commit personal inventory dumps or CSV exports
+*-Inventory.txt
+*.csv
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.env
+.env.*

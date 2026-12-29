@@ -211,7 +211,7 @@
       });
     }
 
-    // Parse character and server from filename e.g. Logun_rivervale-Inventory.txt
+    // Parse character and server from filename e.g. Character_server-Inventory.txt
     const match = (fileName || '').match(/^([^_]+)_([^-]+)-Inventory\.txt$/i);
     state.fileName = fileName || 'Imported Inventory';
     state.charName = match ? match[1] : (fileName || 'Unknown');
