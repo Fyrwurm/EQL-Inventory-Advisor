@@ -15,6 +15,7 @@ Every non-empty item is evaluated (with `+N` upgrade suffixes stripped so `+N` i
 | **Quest** | `eqlwiki.com` `Related quests` section (live MediaWiki API, cached in IndexedDB) |
 | **Effect** | `eqlwiki.com` `focus_effect`, Worn effects, Clicky effects, and effect categories |
 | **Reagents** | `eqlwiki.com` & `p99.funcamp.net` spell reagent notes (e.g., `"Used as a reagent for ..."`, `"Reagent for ..."`) |
+| **Spell** | `Spell: ...` and `Song: ...` scrolls (automatically strips prefix for `eqlwiki.com` lookups) |
 | **Key** | `KeyRing` items, `Keys` wiki category, or item names containing `Key` / `Keyring` |
 | **Container** | Equipped/bank bag containers, `Containers` wiki category, or `Capacity:` stat block |
 | **Food/Drink** | Meals, snacks, banquets, drinks, and alcohol detected from wiki stat blocks & categories |

@@ -5,13 +5,13 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v6';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v7';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
 
   const TAG_ORDER = [
-    'Epic', 'Possible BIS', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents',
+    'Epic', 'Possible BIS', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents', 'Spell',
     'Key', 'Container', 'Food/Drink', 'Void Fragment', 'Mote', 'Weapon', 'Equipment',
     'Sell', 'Unknown', 'Pending',
   ];
@@ -77,15 +77,24 @@
 
   /* ---------------- Normalization Helpers ---------------- */
 
-  function normalizeItemName(name) {
+  function stripItemDecorators(name) {
     if (!name) return '';
     return String(name)
       .trim()
-      .replace(/[`’‘]/g, "'")
       .replace(/\s+\+\d+$/, '')                 // Treat +N items as base item
       .replace(/\s*\(Exaltation\)\s*$/i, '')    // Normalize Exaltation augs to base item for lookup
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  function normalizeItemName(name) {
+    return stripItemDecorators(name).replace(/[`’‘]/g, "'");
+  }
+
+  function getWikiLookupName(name) {
+    const rawBase = stripItemDecorators(name);
+    // Strip "Spell: " or "Song: " prefix for wiki page lookup (e.g. "Spell: Death Pact" -> "Death Pact")
+    return rawBase.replace(/^(?:Spell|Song):\s+/i, '').trim();
   }
 
   function normalizeKey(name) {
@@ -283,8 +292,10 @@
       if (!name || name === 'Empty' || id === 0) continue;
 
       const baseName = normalizeItemName(name);
+      const wikiLookupName = getWikiLookupName(name);
       const key = baseName.toLowerCase();
       const isExaltation = /\(Exaltation\)\s*$/i.test(name);
+      const isSpell = /^(?:Spell|Song):\s+/i.test(baseName);
       rows.push({
         idx: rows.length,
         location,
@@ -292,12 +303,14 @@
         bucket: locationBucket(location),
         name,
         baseName,
+        wikiLookupName,
         key,
         id,
         count,
         slots,
         isUpgraded: /\s+\+\d+$/.test(name),
         isExaltation,
+        isSpell,
         isBagParent: bagParentLocs.has(location.toLowerCase()),
         isDepotItem: /^Personal-Depot/i.test(location),
       });
@@ -389,6 +402,11 @@
       details.push(`Reagent${srcLabel}: ${wikiReagents.slice(0, 2).join('; ')}`);
     }
 
+    if (row.isSpell) {
+      tags.push('Spell');
+      details.push('Spell / Song Scroll');
+    }
+
     // Category tags: Key, Container, Food/Drink, Void Fragment, Mote
     const isKey = row.bucket === 'KeyRing' || /\b(?:Key|Keyring)\b/i.test(row.baseName) || Boolean(wiki?.isKey);
     if (isKey) {
@@ -428,9 +446,9 @@
       }
       tags.push('Weapon');
       details.push(`Weapon: DMG ${wiki.weaponDmg} / Delay ${wiki.weaponDelay} (Ratio ${ratioStr})`);
-    } else if (!isContainer && (wiki?.isEquipment || row.bucket === 'Equipment' || row.bucket === 'Equipped')) {
+    } else if (!isContainer && (wiki?.isEquipment || wiki?.isBardInstrument || row.bucket === 'Equipment' || row.bucket === 'Equipped')) {
       tags.push('Equipment');
-      details.push('Equipment');
+      details.push(wiki?.isBardInstrument ? 'Bard Instrument' : 'Equipment');
     }
 
     if (tags.length === 0) {
@@ -557,7 +575,8 @@
     const weaponDelay = delayMatch ? Number.parseInt(delayMatch[1], 10) : 0;
     const weaponRatio = (weaponDmg > 0 && weaponDelay > 0) ? (weaponDmg / weaponDelay) : 0;
     const hasEquipSlot = /\bSlot:\s*[A-Z]/i.test(statsText) && !/\bSlot:\s*AMMO\b/i.test(statsText);
-    const isEquipment = weaponRatio === 0 && !isContainer && (hasEquipSlot || categories.some(c => /Equipment$/i.test(c)));
+    const isBardInstrument = categories.some(c => /^Bard Instruments?$/i.test(c));
+    const isEquipment = weaponRatio === 0 && !isContainer && (hasEquipSlot || isBardInstrument || categories.some(c => /Equipment$/i.test(c)));
 
     // Extract Focus, Worn, and Clicky effects
     const effects = [];
@@ -587,10 +606,10 @@
       }
     }
 
-    // 3) Fallback effect categories
+    // 3) Fallback effect categories (includes Focus Items, Worn Effects, Clickies)
     if (effects.length === 0) {
       for (const cat of categories) {
-        if (/Worn Effects|Clickies|Focus Effect/i.test(cat)) {
+        if (/Worn Effects|Clickies|Focus (?:Effect|Item)s?/i.test(cat)) {
           effects.push(cat);
         }
       }
@@ -627,6 +646,7 @@
       weaponDelay,
       weaponRatio,
       isEquipment,
+      isBardInstrument,
     };
   }
 
@@ -732,7 +752,7 @@
     const p99IsEquipment = p99Ratio === 0 && !p99IsContainer && (p99HasEquipSlot || p99Categories.some(c => /Equipment$/i.test(c)));
     if (effects.length === 0) {
       for (const cat of p99Categories) {
-        if (/Worn Effects|Clickies|Focus Effect/i.test(cat) && !effects.includes(cat)) {
+        if (/Worn Effects|Clickies|Focus (?:Effect|Item)s?/i.test(cat) && !effects.includes(cat)) {
           effects.push(cat);
         }
       }
@@ -879,6 +899,7 @@
     }
 
     // Collect unique uncached items AND previously cached Unknown/Sell items needing P99/Lucy cross-reference
+    // Store { primary: wikiLookupName (preserves backticks & strips Spell:), alt: apostrophe-normalized }
     const uniqueMap = new Map();
     const p99Queue = [];
     const p99QueuedKeys = new Set();
@@ -893,9 +914,10 @@
     for (const row of state.rawRows) {
       const cached = state.wikiCache.get(row.key);
       if (!cached && !uniqueMap.has(row.key)) {
-        uniqueMap.set(row.key, row.baseName);
+        const alt = row.wikiLookupName.replace(/[`’‘]/g, "'");
+        uniqueMap.set(row.key, { primary: row.wikiLookupName, alt: alt !== row.wikiLookupName ? alt : '' });
       } else if (needsP99CrossRef(row.key, cached) && !uniqueMap.has(row.key)) {
-        enqueueP99(row.key, row.baseName);
+        enqueueP99(row.key, row.wikiLookupName);
       }
     }
 
@@ -924,10 +946,10 @@
     }
 
     try {
-      // Phase 1: Batch existence check (40 titles per request)
+      // Phase 1: Batch existence check (25 items per request, querying both backtick and apostrophe spellings if different)
       updateProgress(`Checking ${total} unique items on eqlwiki.com…`);
-      const existingToParse = []; // { key, canonicalTitle }
-      const BATCH_SIZE = 40;
+      const existingToParse = []; // { key, canonicalTitle, itemName }
+      const BATCH_SIZE = 25;
 
       for (let i = 0; i < missingKeys.length; i += BATCH_SIZE) {
         if (state.scanAbort) return;
@@ -936,7 +958,12 @@
         }
 
         const batchKeys = missingKeys.slice(i, i + BATCH_SIZE);
-        const batchTitles = batchKeys.map(k => uniqueMap.get(k));
+        const batchTitles = [];
+        for (const k of batchKeys) {
+          const entry = uniqueMap.get(k);
+          batchTitles.push(entry.primary);
+          if (entry.alt) batchTitles.push(entry.alt);
+        }
         const res = await batchQueryWikiTitles(batchTitles);
 
         // Build normalization + redirect maps
@@ -950,18 +977,24 @@
           pagesByTitle.set(p.title, p);
         }
 
-        for (const k of batchKeys) {
-          const origTitle = uniqueMap.get(k);
-          let resolved = normMap.get(origTitle) || origTitle;
+        function resolveCandidate(title) {
+          if (!title) return null;
+          let resolved = normMap.get(title) || title;
           let hops = 0;
           while (redirMap.has(resolved) && hops < 5) {
             resolved = redirMap.get(resolved);
             hops++;
           }
-          const page = pagesByTitle.get(resolved);
-          if (!page || page.missing !== undefined) {
-            if (state.p99FallbackEnabled) {
-              enqueueP99(k, origTitle);
+          const pg = pagesByTitle.get(resolved);
+          return (pg && pg.missing === undefined) ? pg : null;
+        }
+
+        for (const k of batchKeys) {
+          const entry = uniqueMap.get(k);
+          const page = resolveCandidate(entry.primary) || resolveCandidate(entry.alt);
+          if (!page) {
+            if (state.p99FallbackEnabled || state.lucyFallbackEnabled) {
+              enqueueP99(k, entry.primary);
             } else {
               // Not found on eqlwiki
               await saveCacheRecord({
@@ -969,16 +1002,17 @@
                 found: false,
                 source: 'eqlwiki',
                 p99Checked: false,
-                canonicalTitle: origTitle,
+                canonicalTitle: entry.primary,
                 quests: [],
                 tradeskills: [],
                 effects: [],
+                reagents: [],
                 fetchedAt: Date.now(),
               });
               completed++;
             }
           } else {
-            existingToParse.push({ key: k, canonicalTitle: page.title, itemName: origTitle });
+            existingToParse.push({ key: k, canonicalTitle: page.title, itemName: entry.primary });
           }
         }
         updateProgress(`Existence check: ${Math.min(i + BATCH_SIZE, total)} / ${total} checked (${existingToParse.length} wiki pages to parse)…`);
@@ -1109,7 +1143,7 @@
 
     // Update summary counts across ALL rows (before tag filter)
     const counts = {
-      total: evaluated.length, Epic: 0, 'Possible BIS': 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0,
+      total: evaluated.length, Epic: 0, 'Possible BIS': 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0, Spell: 0,
       Key: 0, Container: 0, 'Food/Drink': 0, 'Void Fragment': 0, Mote: 0, Weapon: 0, Equipment: 0, Sell: 0, Unknown: 0,
     };
     for (const r of evaluated) {
@@ -1126,6 +1160,7 @@
     document.getElementById('statQuest').textContent = counts.Quest;
     document.getElementById('statEffect').textContent = counts.Effect;
     document.getElementById('statReagents').textContent = counts.Reagents;
+    document.getElementById('statSpell').textContent = counts.Spell;
     document.getElementById('statKey').textContent = counts.Key;
     document.getElementById('statContainer').textContent = counts.Container;
     document.getElementById('statFoodDrink').textContent = counts['Food/Drink'];
@@ -1173,7 +1208,7 @@
   }
 
   function renderRowHtml(r) {
-    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.wikiLookupName).replace(/ /g, '_'));
     const itemUrl = (r.wiki?.source === 'p99' ? P99_BASE : WIKI_BASE) + slug;
     const normBadges = [];
     if (r.isUpgraded) normBadges.push('<span class="norm-note" title="Evaluated as base item without +N">base lookup</span>');
@@ -1325,10 +1360,10 @@
       sections.push(`<div class="dlg-section"><h3>Spell Reagents</h3><ul>${r.wiki.reagents.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
     }
 
-    const qEnc = encodeURIComponent(r.baseName);
-    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const qEnc = encodeURIComponent(r.wikiLookupName);
+    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.wikiLookupName).replace(/ /g, '_'));
     const wikiUrl = WIKI_BASE + slug;
-    const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
+    const p99Url = P99_BASE + encodeURIComponent(r.wikiLookupName.replace(/ /g, '_'));
     const lucyUrl = LUCY_BASE + encodeURIComponent(r.id);
     const azDirectLink = r.wiki?.allakhazamUrl
       ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(r.wiki.allakhazamUrl)}" target="_blank" rel="noopener">Allakhazam (Exact)</a>`

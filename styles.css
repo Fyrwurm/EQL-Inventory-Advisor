@@ -39,6 +39,10 @@
   --tag-reagents-fg: #5eead4;
   --tag-reagents-bd: rgba(45, 212, 191, 0.55);
 
+  --tag-spell-bg: rgba(192, 132, 252, 0.2);
+  --tag-spell-fg: #e9d5ff;
+  --tag-spell-bd: rgba(192, 132, 252, 0.52);
+
   --tag-key-bg: rgba(234, 179, 8, 0.2);
   --tag-key-fg: #fef08a;
   --tag-key-bd: rgba(234, 179, 8, 0.55);
@@ -400,6 +404,7 @@ a:hover {
 .stat-card.tag-quest .stat-value { color: var(--tag-quest-fg); }
 .stat-card.tag-effect .stat-value { color: var(--tag-effect-fg); }
 .stat-card.tag-reagents .stat-value { color: var(--tag-reagents-fg); }
+.stat-card.tag-spell .stat-value { color: var(--tag-spell-fg); }
 .stat-card.tag-key .stat-value { color: var(--tag-key-fg); }
 .stat-card.tag-container .stat-value { color: var(--tag-container-fg); }
 .stat-card.tag-food .stat-value { color: var(--tag-food-fg); }
@@ -580,6 +585,7 @@ a:hover {
 .tag-pill.Quest { background: var(--tag-quest-bg); color: var(--tag-quest-fg); border-color: var(--tag-quest-bd); }
 .tag-pill.Effect { background: var(--tag-effect-bg); color: var(--tag-effect-fg); border-color: var(--tag-effect-bd); }
 .tag-pill.Reagents { background: var(--tag-reagents-bg); color: var(--tag-reagents-fg); border-color: var(--tag-reagents-bd); }
+.tag-pill.Spell { background: var(--tag-spell-bg); color: var(--tag-spell-fg); border-color: var(--tag-spell-bd); }
 .tag-pill.Key { background: var(--tag-key-bg); color: var(--tag-key-fg); border-color: var(--tag-key-bd); }
 .tag-pill.Container { background: var(--tag-container-bg); color: var(--tag-container-fg); border-color: var(--tag-container-bd); }
 .tag-pill.Food-Drink { background: var(--tag-food-bg); color: var(--tag-food-fg); border-color: var(--tag-food-bd); }
