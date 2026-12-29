@@ -3,6 +3,7 @@
 
   const WIKI_API = 'https://eqlwiki.com/api.php';
   const WIKI_BASE = 'https://eqlwiki.com/';
+  const P99_BASE = 'https://www.p99.funcamp.net/';
   const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v1';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
@@ -28,6 +29,7 @@
     scanning: false,
     scanPaused: false,
     scanAbort: false,
+    p99FallbackEnabled: false,
   };
 
   // DOM Elements
@@ -278,13 +280,15 @@
     const wikiQuests = wiki?.quests || [];
     if (wikiQuests.length) {
       tags.push('Quest');
-      details.push(`Quests: ${wikiQuests.slice(0, 3).join(', ')}${wikiQuests.length > 3 ? ` (+${wikiQuests.length - 3})` : ''}`);
+      const srcLabel = wiki?.source === 'p99' ? ' (P99)' : '';
+      details.push(`Quests${srcLabel}: ${wikiQuests.slice(0, 3).join(', ')}${wikiQuests.length > 3 ? ` (+${wikiQuests.length - 3})` : ''}`);
     }
 
     const wikiEffects = wiki?.effects || [];
     if (wikiEffects.length) {
       tags.push('Effect');
-      details.push(`Effect: ${wikiEffects.slice(0, 2).join('; ')}`);
+      const srcLabel = wiki?.source === 'p99' ? ' (P99)' : '';
+      details.push(`Effect${srcLabel}: ${wikiEffects.slice(0, 2).join('; ')}`);
     }
 
     if (tags.length === 0) {
@@ -413,7 +417,69 @@
 
     return {
       found: true,
+      source: 'eqlwiki',
       canonicalTitle: data.parse.title || canonicalTitle,
+      quests,
+      tradeskills,
+      effects,
+    };
+  }
+
+  async function fetchP99PageDetails(itemName) {
+    const resp = await fetch(`/local-api/p99?page=${encodeURIComponent(itemName)}`);
+    if (!resp.ok) return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+    const data = await resp.json();
+    if (!data.found || !data.html) {
+      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+    }
+
+    const doc = new DOMParser().parseFromString(data.html, 'text/html');
+    // Check if MediaWiki returned a "noarticletext" page
+    if (doc.querySelector('.noarticletext')) {
+      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+    }
+
+    function extractSectionLinks(headingId) {
+      const target = doc.getElementById(headingId);
+      if (!target) return [];
+      const headingWrap = target.closest('.mw-heading') || target.closest('h2, h3') || target;
+      const items = [];
+      let sib = headingWrap.nextElementSibling;
+      while (sib && !sib.classList.contains('mw-heading') && !/^H[1-3]$/.test(sib.tagName)) {
+        if (!sib.classList.contains('esec') && !sib.querySelector('.esec')) {
+          for (const a of sib.querySelectorAll('a')) {
+            const label = (a.textContent || '').trim();
+            if (label && !items.includes(label)) items.push(label);
+          }
+        }
+        sib = sib.nextElementSibling;
+      }
+      return items;
+    }
+
+    const quests = extractSectionLinks('Related_quests');
+    const tradeskills = extractSectionLinks('Tradeskill_recipes');
+
+    // Extract Effect lines from the item stats box text
+    const effects = [];
+    const contentEl = doc.getElementById('mw-content-text') || doc.body;
+    const textLines = (contentEl.innerText || contentEl.textContent || '').split(/\r?\n/);
+    for (const line of textLines) {
+      const m = line.match(/Effect:\s*(.+)/i);
+      if (m) {
+        const cleaned = m[1].replace(/\s+/g, ' ').trim();
+        if (cleaned && !effects.includes(cleaned)) effects.push(cleaned);
+      }
+    }
+
+    const titleEl = doc.getElementById('firstHeading');
+    const canonicalTitle = (titleEl?.textContent || itemName).trim();
+
+    return {
+      found: true,
+      source: 'p99',
+      p99Checked: true,
+      canonicalTitle,
       quests,
       tradeskills,
       effects,
@@ -426,16 +492,22 @@
       await new Promise(r => setTimeout(r, 250));
     }
 
-    // Collect unique uncached items
+    // Collect unique uncached items (or previously not-found items when local P99 fallback is available)
     const uniqueMap = new Map();
+    const p99OnlyQueue = [];
     for (const row of state.rawRows) {
-      if (!state.wikiCache.has(row.key) && !uniqueMap.has(row.key)) {
+      const cached = state.wikiCache.get(row.key);
+      if (!cached && !uniqueMap.has(row.key)) {
         uniqueMap.set(row.key, row.baseName);
+      } else if (cached && !cached.found && state.p99FallbackEnabled && !cached.p99Checked && !uniqueMap.has(row.key)) {
+        if (!p99OnlyQueue.some(x => x.key === row.key)) {
+          p99OnlyQueue.push({ key: row.key, itemName: row.baseName });
+        }
       }
     }
 
     const missingKeys = [...uniqueMap.keys()];
-    if (missingKeys.length === 0) {
+    if (missingKeys.length === 0 && p99OnlyQueue.length === 0) {
       el.progressWrap.hidden = true;
       el.pauseScanBtn.hidden = true;
       return;
@@ -448,7 +520,7 @@
     el.pauseScanBtn.hidden = false;
     el.pauseScanBtn.textContent = 'Pause Wiki Scan';
 
-    const total = missingKeys.length;
+    const total = missingKeys.length + p99OnlyQueue.length;
     let completed = 0;
 
     function updateProgress(msg) {
@@ -495,17 +567,23 @@
           }
           const page = pagesByTitle.get(resolved);
           if (!page || page.missing !== undefined) {
-            // Not found on eqlwiki
-            await saveCacheRecord({
-              key: k,
-              found: false,
-              canonicalTitle: origTitle,
-              quests: [],
-              tradeskills: [],
-              effects: [],
-              fetchedAt: Date.now(),
-            });
-            completed++;
+            if (state.p99FallbackEnabled) {
+              p99OnlyQueue.push({ key: k, itemName: origTitle });
+            } else {
+              // Not found on eqlwiki
+              await saveCacheRecord({
+                key: k,
+                found: false,
+                source: 'eqlwiki',
+                p99Checked: false,
+                canonicalTitle: origTitle,
+                quests: [],
+                tradeskills: [],
+                effects: [],
+                fetchedAt: Date.now(),
+              });
+              completed++;
+            }
           } else {
             existingToParse.push({ key: k, canonicalTitle: page.title });
           }
@@ -549,6 +627,36 @@
       }
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+      // Phase 3: Local P99 Wiki fallback for items not found on eqlwiki.com
+      if (state.p99FallbackEnabled && p99OnlyQueue.length > 0 && !state.scanAbort) {
+        let p99Cursor = 0;
+        async function p99Worker() {
+          while (p99Cursor < p99OnlyQueue.length && !state.scanAbort) {
+            while (state.scanPaused && !state.scanAbort) {
+              await new Promise(r => setTimeout(r, 200));
+            }
+            const job = p99OnlyQueue[p99Cursor++];
+            if (!job) break;
+            try {
+              const parsed = await fetchP99PageDetails(job.itemName);
+              await saveCacheRecord({
+                key: job.key,
+                ...parsed,
+                fetchedAt: Date.now(),
+              });
+            } catch (err) {
+              console.warn(`P99 fallback failed for ${job.itemName}:`, err);
+            }
+            completed++;
+            updateProgress(`Fallback scan on p99.funcamp.net: ${completed} / ${total} unique items`);
+            updateMetaPills();
+            renderAll();
+            await new Promise(r => setTimeout(r, 150));
+          }
+        }
+        await Promise.all(Array.from({ length: 2 }, () => p99Worker()));
+      }
     } catch (err) {
       el.progressText.textContent = `Wiki scan paused due to network error: ${err.message}. Click "Re-scan Uncached" to retry.`;
     } finally {
@@ -571,7 +679,8 @@
     const c = state.refData.counts || {};
     const gen = state.refData.generatedAt ? new Date(state.refData.generatedAt).toLocaleDateString() : 'unknown';
     el.refStatusPill.textContent = `Ref snapshot (${gen}): ${c.epic || 0} Epic · ${c.sky || 0} Sky · ${c.race || 0} Race · ${c.tradeskill || 0} TS`;
-    el.cacheStatusPill.textContent = `Wiki cache: ${state.wikiCache.size} items`;
+    const p99Mode = state.p99FallbackEnabled ? ' · P99 fallback active' : '';
+    el.cacheStatusPill.textContent = `Wiki cache: ${state.wikiCache.size} items${p99Mode}`;
   }
 
   function updateCharInfo() {
@@ -653,10 +762,12 @@
   }
 
   function renderRowHtml(r) {
-    const wikiUrl = WIKI_BASE + encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const itemUrl = (r.wiki?.source === 'p99' ? P99_BASE : WIKI_BASE) + slug;
     const normBadges = [];
     if (r.isUpgraded) normBadges.push('<span class="norm-note" title="Evaluated as base item without +N">base lookup</span>');
     if (r.isExaltation) normBadges.push('<span class="norm-note">Exaltation</span>');
+    if (r.wiki?.found && r.wiki?.source === 'p99') normBadges.push('<span class="norm-note" title="Matched via p99.funcamp.net fallback">P99</span>');
 
     const tagsHtml = r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t === 'Pending' ? 'Scanning…' : t)}</span>`).join('');
 
@@ -664,12 +775,15 @@
     if (r.details.length) {
       detailsHtml = escapeHtml(r.details.join(' · '));
     } else if (r.tags.includes('Sell')) {
-      detailsHtml = 'No Epic, Sky, Race, Tradeskill, Quest, or Effect found.';
+      const via = r.wiki?.source === 'p99' ? ' (verified on P99 Wiki)' : '';
+      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, or Effect found${via}.`;
     } else if (r.tags.includes('Unknown')) {
       const qEnc = encodeURIComponent(r.baseName);
+      const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
       detailsHtml = `Not found on eqlwiki or eqlegendstools.
         <div class="quick-links">
           <a href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">EQLWiki Search</a>
+          <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">P99 Wiki</a>
           <a href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Allakhazam</a>
           <a href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Google</a>
         </div>`;
@@ -680,7 +794,7 @@
     return `<tr data-row-idx="${r.idx}">
       <td class="loc-cell">${escapeHtml(r.location)}</td>
       <td>
-        <a class="item-name-main" href="${wikiUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(r.name)}</a>
+        <a class="item-name-main" href="${itemUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(r.name)}</a>
         ${normBadges.join('')}
       </td>
       <td class="num">${r.id}</td>
@@ -788,11 +902,14 @@
     }
 
     const qEnc = encodeURIComponent(r.baseName);
-    const wikiUrl = WIKI_BASE + encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const wikiUrl = WIKI_BASE + slug;
+    const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
     sections.push(`<div class="dlg-section">
       <h3>External Links</h3>
       <div class="dlg-links">
         <a class="btn btn-secondary btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">Open on EQLWiki</a>
+        <a class="btn btn-secondary btn-sm" href="${p99Url}" target="_blank" rel="noopener">Open on P99 Wiki</a>
         <a class="btn btn-secondary btn-sm" href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener">Search EQLWiki</a>
         <a class="btn btn-secondary btn-sm" href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener">Allakhazam</a>
         <a class="btn btn-secondary btn-sm" href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener">Google</a>
@@ -984,6 +1101,17 @@
     if (!window.showOpenFilePicker) {
       el.linkFileBtn.title = 'One-click file linking requires Chrome/Edge on localhost or HTTPS';
     }
+    // Detect if running via start-local.ps1 (enables automatic p99.funcamp.net fallback)
+    try {
+      const capResp = await fetch('/local-api/capabilities', { cache: 'no-store' });
+      if (capResp.ok) {
+        const caps = await capResp.json();
+        state.p99FallbackEnabled = Boolean(caps?.p99Fallback);
+      }
+    } catch (_) {
+      state.p99FallbackEnabled = false;
+    }
+
     updateMetaPills();
     await loadAllCache();
     updateMetaPills();

@@ -40,6 +40,47 @@ try {
         $reqPath = $ctx.Request.Url.AbsolutePath.TrimStart('/')
         if ([string]::IsNullOrEmpty($reqPath)) { $reqPath = 'index.html' }
 
+        # Local API: report capabilities (used by app.js to enable p99.funcamp.net fallback)
+        if ($reqPath -eq 'local-api/capabilities') {
+            $json = '{"p99Fallback":true}'
+            $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
+            $ctx.Response.ContentType = 'application/json; charset=utf-8'
+            $ctx.Response.Headers.Add('Cache-Control', 'no-cache')
+            $ctx.Response.ContentLength64 = $buf.Length
+            $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+            $ctx.Response.Close()
+            continue
+        }
+
+        # Local API: fetch a public item page from https://www.p99.funcamp.net/<page>
+        if ($reqPath -eq 'local-api/p99') {
+            $pageParam = $ctx.Request.QueryString['page']
+            $ctx.Response.ContentType = 'application/json; charset=utf-8'
+            $ctx.Response.Headers.Add('Cache-Control', 'no-cache')
+            if ([string]::IsNullOrWhiteSpace($pageParam) -or $pageParam -match '[\r\n]' -or $pageParam.Contains('..')) {
+                $ctx.Response.StatusCode = 400
+                $buf = [System.Text.Encoding]::UTF8.GetBytes('{"found":false,"error":"Invalid page"}')
+                $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+                $ctx.Response.Close()
+                continue
+            }
+            $slug = ($pageParam.Trim() -replace ' ', '_')
+            $encodedSlug = [System.Uri]::EscapeDataString($slug) -replace '%2F', '/'
+            $targetUrl = "https://www.p99.funcamp.net/$encodedSlug"
+            try {
+                $r = Invoke-WebRequest -Uri $targetUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'EQL-Inventory-Cleaner/1.0' }
+                $bodyObj = @{ found = $true; url = $targetUrl; html = $r.Content }
+            } catch {
+                $bodyObj = @{ found = $false; url = $targetUrl; html = '' }
+            }
+            $json = $bodyObj | ConvertTo-Json -Compress
+            $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
+            $ctx.Response.ContentLength64 = $buf.Length
+            $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+            $ctx.Response.Close()
+            continue
+        }
+
         # Prevent directory traversal
         $safeRel = $reqPath -replace '/', [IO.Path]::DirectorySeparatorChar
         $fullPath = [IO.Path]::GetFullPath((Join-Path $root $safeRel))
