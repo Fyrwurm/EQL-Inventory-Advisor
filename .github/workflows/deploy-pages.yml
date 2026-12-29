@@ -31,6 +31,14 @@ jobs:
         shell: pwsh
         run: ./scripts/sync-reference-data.ps1
 
+      - name: Stamp cache-busting version into index.html
+        shell: pwsh
+        run: |
+          $v = "${{ github.run_number }}-${{ github.sha }}".Substring(0, [Math]::Min(16, "${{ github.run_number }}-${{ github.sha }}".Length))
+          $html = Get-Content -Path index.html -Raw
+          $html = $html -replace '(styles\.css|data/reference-data\.js|app\.js)(\?v=[^"'']+)?', "`$1?v=$v"
+          [System.IO.File]::WriteAllText((Resolve-Path index.html), $html, [System.Text.UTF8Encoding]::new($false))
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
