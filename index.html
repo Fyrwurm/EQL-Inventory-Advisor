@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EQL Inventory Cleaner — EverQuest Legends</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <h1>EQL Inventory Cleaner</h1>
+        <p class="subtitle">Advisory inventory evaluator for EverQuest Legends &middot; All Classes &middot; Per-browser private data</p>
+      </div>
+      <div class="header-meta">
+        <span id="refStatusPill" class="meta-pill" title="Reference snapshot from eqlegendstools.com">Ref data: loading…</span>
+        <span id="cacheStatusPill" class="meta-pill" title="Locally cached eqlwiki.com item lookups">Wiki cache: 0 items</span>
+        <button id="clearCacheBtn" class="btn btn-ghost btn-sm" type="button" title="Clear cached eqlwiki.com lookups">Clear Cache</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Source Loader Panel -->
+    <section id="dropZone" class="source-panel" aria-label="Inventory file source">
+      <div class="source-actions">
+        <button id="linkFileBtn" class="btn btn-primary" type="button" title="Pick your *-Inventory.txt file once so you can one-click Refresh whenever it updates (Chrome/Edge)">
+          Link Inventory File
+        </button>
+        <button id="refreshFileBtn" class="btn btn-accent" type="button" disabled title="Re-read the linked *-Inventory.txt file (read-only)">
+          Refresh Linked File
+        </button>
+        <label class="btn btn-secondary file-picker-label">
+          Import .txt File
+          <input id="fileInput" type="file" accept=".txt,text/plain" hidden />
+        </label>
+        <span class="drop-hint">or drag &amp; drop <code>*_rivervale-Inventory.txt</code> anywhere here</span>
+      </div>
+
+      <div class="source-status-row">
+        <div id="charInfo" class="char-info">No inventory loaded yet. Link or drop your <code>*-Inventory.txt</code> file to begin.</div>
+        <div class="scan-controls">
+          <button id="pauseScanBtn" class="btn btn-ghost btn-sm" type="button" hidden>Pause Wiki Scan</button>
+          <button id="rescanBtn" class="btn btn-ghost btn-sm" type="button" disabled>Re-scan Uncached</button>
+        </div>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap" hidden>
+        <div class="progress-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="progressBarFill" class="progress-bar-fill"></div>
+        </div>
+        <div id="progressText" class="progress-text">Preparing wiki lookup…</div>
+      </div>
+    </section>
+
+    <!-- Summary Stat Cards -->
+    <section id="summaryGrid" class="summary-grid" aria-label="Tag summary counts">
+      <button class="stat-card active" data-tag-filter="ALL" type="button">
+        <span class="stat-label">Total Items</span>
+        <span class="stat-value" id="statTotal">0</span>
+      </button>
+      <button class="stat-card tag-epic" data-tag-filter="Epic" type="button">
+        <span class="stat-label">Epic</span>
+        <span class="stat-value" id="statEpic">0</span>
+      </button>
+      <button class="stat-card tag-sky" data-tag-filter="Sky" type="button">
+        <span class="stat-label">Sky</span>
+        <span class="stat-value" id="statSky">0</span>
+      </button>
+      <button class="stat-card tag-race" data-tag-filter="Race" type="button">
+        <span class="stat-label">Race</span>
+        <span class="stat-value" id="statRace">0</span>
+      </button>
+      <button class="stat-card tag-tradeskill" data-tag-filter="Tradeskill" type="button">
+        <span class="stat-label">Tradeskill</span>
+        <span class="stat-value" id="statTradeskill">0</span>
+      </button>
+      <button class="stat-card tag-quest" data-tag-filter="Quest" type="button">
+        <span class="stat-label">Quest</span>
+        <span class="stat-value" id="statQuest">0</span>
+      </button>
+      <button class="stat-card tag-effect" data-tag-filter="Effect" type="button">
+        <span class="stat-label">Effect</span>
+        <span class="stat-value" id="statEffect">0</span>
+      </button>
+      <button class="stat-card tag-sell" data-tag-filter="Sell" type="button">
+        <span class="stat-label">Sell</span>
+        <span class="stat-value" id="statSell">0</span>
+      </button>
+      <button class="stat-card tag-unknown" data-tag-filter="Unknown" type="button">
+        <span class="stat-label">Unknown</span>
+        <span class="stat-value" id="statUnknown">0</span>
+      </button>
+    </section>
+
+    <!-- Filter & View Controls -->
+    <section class="toolbar" aria-label="Filter and view options">
+      <div class="toolbar-group grow">
+        <label class="sr-only" for="searchInput">Search items</label>
+        <input id="searchInput" type="search" class="input" placeholder="Search by item name, ID, location, quest, effect…" />
+      </div>
+
+      <div class="toolbar-group">
+        <label for="locationSelect" class="field-label">Location</label>
+        <select id="locationSelect" class="select">
+          <option value="ALL">All Locations</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group">
+        <label for="tagSelect" class="field-label">Tag</label>
+        <select id="tagSelect" class="select">
+          <option value="ALL">All Tags</option>
+          <option value="KEEP">Keep (Any Useful Tag)</option>
+          <option value="Epic">Epic</option>
+          <option value="Sky">Sky</option>
+          <option value="Race">Race</option>
+          <option value="Tradeskill">Tradeskill</option>
+          <option value="Quest">Quest</option>
+          <option value="Effect">Effect</option>
+          <option value="Sell">Sell</option>
+          <option value="Unknown">Unknown</option>
+          <option value="Pending">Scanning…</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group">
+        <label for="viewModeSelect" class="field-label">View</label>
+        <select id="viewModeSelect" class="select">
+          <option value="flat">Flat Table</option>
+          <option value="grouped">Group by Location</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group">
+        <button id="exportCsvBtn" class="btn btn-secondary" type="button" disabled>Export CSV</button>
+      </div>
+    </section>
+
+    <div class="results-meta">
+      <span id="visibleCountText">Showing 0 items</span>
+      <span class="advisory-note">Advisory only — nothing is auto-protected; verify before vendoring.</span>
+    </div>
+
+    <!-- Results Area -->
+    <section id="resultsSection" class="results-section" aria-label="Evaluated inventory items">
+      <div id="emptyState" class="empty-state">
+        <h2>Ready to inspect your inventory</h2>
+        <p>Export your inventory in-game with <code>/outputfile inventory</code>, then click <strong>Link Inventory File</strong> (recommended for one-click refresh) or drop your <code>*_rivervale-Inventory.txt</code> file above.</p>
+        <p class="empty-sub">Your inventory stays 100% in your browser. Reference data is read from the bundled <code>eqlegendstools.com</code> snapshot and live <code>eqlwiki.com</code> API (cached locally).</p>
+      </div>
+
+      <div id="flatTableWrap" class="table-wrap" hidden>
+        <table class="inv-table">
+          <thead>
+            <tr>
+              <th data-sort="location" class="sortable">Location</th>
+              <th data-sort="name" class="sortable">Item Name</th>
+              <th data-sort="id" class="sortable num">ID</th>
+              <th data-sort="count" class="sortable num">Qty</th>
+              <th data-sort="tags" class="sortable">Tags</th>
+              <th>Details / Why</th>
+            </tr>
+          </thead>
+          <tbody id="tableBody"></tbody>
+        </table>
+      </div>
+
+      <div id="groupedWrap" class="grouped-wrap" hidden></div>
+    </section>
+  </main>
+
+  <!-- Item Details Dialog -->
+  <dialog id="itemDialog" class="item-dialog">
+    <div class="dialog-header">
+      <div>
+        <h2 id="dlgTitle">Item Name</h2>
+        <p id="dlgSubtitle" class="dlg-subtitle"></p>
+      </div>
+      <button id="dlgCloseBtn" class="btn btn-ghost btn-sm" type="button" aria-label="Close dialog">&times; Close</button>
+    </div>
+    <div id="dlgBody" class="dialog-body"></div>
+  </dialog>
+
+  <script src="data/reference-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

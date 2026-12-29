@@ -1,0 +1,1006 @@
+(() => {
+  'use strict';
+
+  const WIKI_API = 'https://eqlwiki.com/api.php';
+  const WIKI_BASE = 'https://eqlwiki.com/';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v1';
+  const CACHE_STORE = 'wiki_items';
+  const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+  const STORAGE_LAST_INV = 'eql_last_inventory_v1';
+
+  const TAG_ORDER = ['Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Sell', 'Unknown', 'Pending'];
+
+  const state = {
+    refData: window.EQL_REFERENCE_DATA || { sky: {}, epic: {}, race: {}, tradeskill: {}, counts: {} },
+    fileHandle: null,
+    fileName: '',
+    charName: '',
+    serverName: '',
+    loadedAt: null,
+    rawRows: [],          // Parsed inventory rows
+    wikiCache: new Map(), // normalizedKey -> { found, canonicalTitle, quests[], tradeskills[], effects[], fetchedAt }
+    filterTag: 'ALL',
+    filterLocation: 'ALL',
+    searchQuery: '',
+    viewMode: 'flat',
+    sortKey: 'location',
+    sortDir: 'asc',
+    scanning: false,
+    scanPaused: false,
+    scanAbort: false,
+  };
+
+  // DOM Elements
+  const el = {
+    refStatusPill: document.getElementById('refStatusPill'),
+    cacheStatusPill: document.getElementById('cacheStatusPill'),
+    clearCacheBtn: document.getElementById('clearCacheBtn'),
+    dropZone: document.getElementById('dropZone'),
+    linkFileBtn: document.getElementById('linkFileBtn'),
+    refreshFileBtn: document.getElementById('refreshFileBtn'),
+    fileInput: document.getElementById('fileInput'),
+    charInfo: document.getElementById('charInfo'),
+    pauseScanBtn: document.getElementById('pauseScanBtn'),
+    rescanBtn: document.getElementById('rescanBtn'),
+    progressWrap: document.getElementById('progressWrap'),
+    progressBarFill: document.getElementById('progressBarFill'),
+    progressText: document.getElementById('progressText'),
+    summaryGrid: document.getElementById('summaryGrid'),
+    searchInput: document.getElementById('searchInput'),
+    locationSelect: document.getElementById('locationSelect'),
+    tagSelect: document.getElementById('tagSelect'),
+    viewModeSelect: document.getElementById('viewModeSelect'),
+    exportCsvBtn: document.getElementById('exportCsvBtn'),
+    visibleCountText: document.getElementById('visibleCountText'),
+    emptyState: document.getElementById('emptyState'),
+    flatTableWrap: document.getElementById('flatTableWrap'),
+    tableBody: document.getElementById('tableBody'),
+    groupedWrap: document.getElementById('groupedWrap'),
+    itemDialog: document.getElementById('itemDialog'),
+    dlgTitle: document.getElementById('dlgTitle'),
+    dlgSubtitle: document.getElementById('dlgSubtitle'),
+    dlgBody: document.getElementById('dlgBody'),
+    dlgCloseBtn: document.getElementById('dlgCloseBtn'),
+  };
+
+  /* ---------------- Normalization Helpers ---------------- */
+
+  function normalizeItemName(name) {
+    if (!name) return '';
+    return String(name)
+      .trim()
+      .replace(/[`’‘]/g, "'")
+      .replace(/\s+\+\d+$/, '')                 // Treat +N items as base item
+      .replace(/\s*\(Exaltation\)\s*$/i, '')    // Normalize Exaltation augs to base item for lookup
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function normalizeKey(name) {
+    return normalizeItemName(name).toLowerCase();
+  }
+
+  function locationBucket(loc) {
+    if (!loc) return 'Other';
+    const base = loc.split('-')[0].trim();
+    if (/^General\s*\d+/i.test(base)) return 'General Bags';
+    if (/^Bank\s*\d+/i.test(base)) return 'Bank';
+    if (/^SharedBank/i.test(base)) return 'Shared Bank';
+    if (/^Hoard/i.test(base)) return 'Hoard';
+    if (/^Personal/i.test(base)) return 'Personal';
+    if (/^Equipment/i.test(base)) return 'Equipment';
+    if (/^Augmentation/i.test(base)) return 'Augmentation';
+    if (/^Activated/i.test(base)) return 'Activated';
+    if (/^KeyRing/i.test(base)) return 'KeyRing';
+    return 'Equipped';
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /* ---------------- IndexedDB Cache ---------------- */
+
+  function openCacheDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(CACHE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(CACHE_STORE)) {
+          db.createObjectStore(CACHE_STORE, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function loadAllCache() {
+    try {
+      const db = await openCacheDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE, 'readonly');
+        const store = tx.objectStore(CACHE_STORE);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const now = Date.now();
+          for (const rec of req.result || []) {
+            if (rec && rec.key && now - (rec.fetchedAt || 0) < CACHE_TTL_MS) {
+              state.wikiCache.set(rec.key, rec);
+            }
+          }
+          resolve();
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch (err) {
+      console.warn('IndexedDB unavailable:', err);
+    }
+  }
+
+  async function saveCacheRecord(record) {
+    state.wikiCache.set(record.key, record);
+    try {
+      const db = await openCacheDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE, 'readwrite');
+        tx.objectStore(CACHE_STORE).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (err) {
+      console.warn('Failed to write cache record:', err);
+    }
+  }
+
+  async function clearWikiCache() {
+    state.wikiCache.clear();
+    try {
+      const db = await openCacheDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(CACHE_STORE, 'readwrite');
+        tx.objectStore(CACHE_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (err) {
+      console.warn('Failed to clear cache:', err);
+    }
+    updateMetaPills();
+    renderAll();
+  }
+
+  /* ---------------- Inventory Parser ---------------- */
+
+  function parseInventoryText(text, fileName) {
+    const lines = text.split(/\r?\n/);
+    const rows = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trimEnd();
+      if (!line) continue;
+      const cols = line.split('\t');
+      if (i === 0 && cols[0] === 'Location' && cols[1] === 'Name') continue;
+      if (cols.length < 3) continue;
+      const location = (cols[0] || '').trim();
+      const name = (cols[1] || '').trim();
+      const id = Number.parseInt(cols[2], 10) || 0;
+      const count = cols.length >= 4 && cols[3].trim() !== '' ? (Number.parseInt(cols[3], 10) || 0) : 1;
+      const slots = cols.length >= 5 ? (Number.parseInt(cols[4], 10) || 0) : 0;
+
+      if (!name || name === 'Empty' || id === 0) continue;
+
+      const baseName = normalizeItemName(name);
+      const key = baseName.toLowerCase();
+      rows.push({
+        idx: rows.length,
+        location,
+        bucket: locationBucket(location),
+        name,
+        baseName,
+        key,
+        id,
+        count,
+        slots,
+        isUpgraded: /\s+\+\d+$/.test(name),
+        isExaltation: /\(Exaltation\)\s*$/i.test(name),
+      });
+    }
+
+    // Parse character and server from filename e.g. Logun_rivervale-Inventory.txt
+    const match = (fileName || '').match(/^([^_]+)_([^-]+)-Inventory\.txt$/i);
+    state.fileName = fileName || 'Imported Inventory';
+    state.charName = match ? match[1] : (fileName || 'Unknown');
+    state.serverName = match ? match[2] : '';
+    state.loadedAt = new Date().toISOString();
+    state.rawRows = rows;
+
+    // Persist last inventory per-browser (localStorage)
+    try {
+      localStorage.setItem(STORAGE_LAST_INV, JSON.stringify({
+        fileName: state.fileName,
+        charName: state.charName,
+        serverName: state.serverName,
+        loadedAt: state.loadedAt,
+        text,
+      }));
+    } catch (_) {
+      // Ignore quota errors
+    }
+
+    populateLocationFilter();
+    updateCharInfo();
+    el.rescanBtn.disabled = rows.length === 0;
+    el.exportCsvBtn.disabled = rows.length === 0;
+    renderAll();
+    startWikiScan();
+  }
+
+  /* ---------------- Evaluation Engine ---------------- */
+
+  function evaluateRow(row) {
+    const ref = state.refData;
+    const wiki = state.wikiCache.get(row.key);
+
+    const tags = [];
+    const details = [];
+
+    const epicHits = ref.epic?.[row.key] || [];
+    if (epicHits.length) {
+      tags.push('Epic');
+      details.push(`Epic: ${epicHits.slice(0, 3).join(', ')}${epicHits.length > 3 ? ` (+${epicHits.length - 3})` : ''}`);
+    }
+
+    const skyHits = ref.sky?.[row.key] || [];
+    if (skyHits.length) {
+      tags.push('Sky');
+      details.push(`Sky: ${skyHits.slice(0, 2).join(', ')}${skyHits.length > 2 ? ` (+${skyHits.length - 2})` : ''}`);
+    }
+
+    const raceHits = ref.race?.[row.key] || [];
+    if (raceHits.length) {
+      tags.push('Race');
+      details.push(`Race Unlock: ${raceHits.join(', ')}`);
+    }
+
+    const tsGuideHits = ref.tradeskill?.[row.key] || [];
+    const wikiTsHits = wiki?.tradeskills || [];
+    if (tsGuideHits.length || wikiTsHits.length) {
+      tags.push('Tradeskill');
+      const combined = [...new Set([...tsGuideHits, ...wikiTsHits])];
+      details.push(`Tradeskill: ${combined.slice(0, 3).join(', ')}${combined.length > 3 ? ` (+${combined.length - 3})` : ''}`);
+    }
+
+    const wikiQuests = wiki?.quests || [];
+    if (wikiQuests.length) {
+      tags.push('Quest');
+      details.push(`Quests: ${wikiQuests.slice(0, 3).join(', ')}${wikiQuests.length > 3 ? ` (+${wikiQuests.length - 3})` : ''}`);
+    }
+
+    const wikiEffects = wiki?.effects || [];
+    if (wikiEffects.length) {
+      tags.push('Effect');
+      details.push(`Effect: ${wikiEffects.slice(0, 2).join('; ')}`);
+    }
+
+    if (tags.length === 0) {
+      if (!wiki) {
+        tags.push('Pending');
+      } else if (wiki.found) {
+        tags.push('Sell');
+      } else {
+        tags.push('Unknown');
+      }
+    }
+
+    return {
+      ...row,
+      tags,
+      details,
+      wiki: wiki || null,
+      epicHits,
+      skyHits,
+      raceHits,
+      tsGuideHits,
+    };
+  }
+
+  /* ---------------- EQLWiki Live Lookup Engine ---------------- */
+
+  async function batchQueryWikiTitles(titles) {
+    const url = new URL(WIKI_API);
+    url.searchParams.set('action', 'query');
+    url.searchParams.set('titles', titles.join('|'));
+    url.searchParams.set('redirects', '1');
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('origin', '*');
+
+    const resp = await fetch(url.toString());
+    if (!resp.ok) throw new Error(`Wiki batch query HTTP ${resp.status}`);
+    return resp.json();
+  }
+
+  async function fetchWikiPageDetails(canonicalTitle) {
+    const url = new URL(WIKI_API);
+    url.searchParams.set('action', 'parse');
+    url.searchParams.set('page', canonicalTitle);
+    url.searchParams.set('prop', 'text|wikitext|categories');
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('origin', '*');
+
+    const resp = await fetch(url.toString());
+    if (!resp.ok) throw new Error(`Wiki parse HTTP ${resp.status}`);
+    const data = await resp.json();
+    if (data.error || !data.parse) {
+      return { found: false, canonicalTitle, quests: [], tradeskills: [], effects: [] };
+    }
+
+    const html = data.parse.text?.['*'] || '';
+    const wikitext = data.parse.wikitext?.['*'] || '';
+    const categories = (data.parse.categories || []).map(c => (c['*'] || '').replace(/_/g, ' '));
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+
+    // Helper: extract non-empty links from a section heading id (e.g. Related_quests, Tradeskill_recipes)
+    function extractSectionLinks(headingId) {
+      const target = doc.getElementById(headingId);
+      if (!target) return [];
+      const headingWrap = target.closest('.mw-heading') || target.closest('h2, h3') || target;
+      const items = [];
+      let sib = headingWrap.nextElementSibling;
+      while (sib && !sib.classList.contains('mw-heading') && !/^H[1-3]$/.test(sib.tagName)) {
+        if (!sib.classList.contains('esec') && !sib.querySelector('.esec')) {
+          for (const a of sib.querySelectorAll('a')) {
+            const label = (a.textContent || '').trim();
+            if (label && !items.includes(label)) items.push(label);
+          }
+        }
+        sib = sib.nextElementSibling;
+      }
+      return items;
+    }
+
+    const quests = extractSectionLinks('Related_quests');
+    const tradeskills = extractSectionLinks('Tradeskill_recipes');
+
+    // Supplement tradeskills from categories (e.g. "Baking Ingredient", "Alchemy Ingredient")
+    for (const cat of categories) {
+      if (/Ingredient$/i.test(cat) && !tradeskills.includes(cat)) {
+        tradeskills.push(cat);
+      }
+    }
+
+    // Extract Focus, Worn, and Clicky effects
+    const effects = [];
+
+    // 1) Focus Effect from template field |focus_effect = ...
+    const focusMatch = wikitext.match(/\|\s*focus_effect\s*=\s*([^\n|}]+)/i);
+    if (focusMatch) {
+      const val = focusMatch[1].replace(/\[\[([^|\]]+)(?:\|[^\]]+)?\]\]/g, '$1').trim();
+      if (val && !/^none$/i.test(val)) {
+        effects.push(`Focus: ${val}`);
+      }
+    }
+
+    // 2) Effect lines from statsblock (Worn, Clicky / Must Equip / Any Slot, etc.)
+    const effRegex = /Effect:\s*([^\n]+)/gi;
+    let m;
+    while ((m = effRegex.exec(wikitext)) !== null) {
+      const cleaned = m[1]
+        .split(/<br\s*\/?>/i)[0]
+        .replace(/<[^>]+>/g, '')
+        .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2')
+        .replace(/\[\[([^\]]+)\]\]/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned && !effects.includes(cleaned)) {
+        effects.push(cleaned);
+      }
+    }
+
+    // 3) Fallback effect categories
+    if (effects.length === 0) {
+      for (const cat of categories) {
+        if (/Worn Effects|Clickies|Focus Effect/i.test(cat)) {
+          effects.push(cat);
+        }
+      }
+    }
+
+    return {
+      found: true,
+      canonicalTitle: data.parse.title || canonicalTitle,
+      quests,
+      tradeskills,
+      effects,
+    };
+  }
+
+  async function startWikiScan() {
+    if (state.scanning) {
+      state.scanAbort = true;
+      await new Promise(r => setTimeout(r, 250));
+    }
+
+    // Collect unique uncached items
+    const uniqueMap = new Map();
+    for (const row of state.rawRows) {
+      if (!state.wikiCache.has(row.key) && !uniqueMap.has(row.key)) {
+        uniqueMap.set(row.key, row.baseName);
+      }
+    }
+
+    const missingKeys = [...uniqueMap.keys()];
+    if (missingKeys.length === 0) {
+      el.progressWrap.hidden = true;
+      el.pauseScanBtn.hidden = true;
+      return;
+    }
+
+    state.scanning = true;
+    state.scanPaused = false;
+    state.scanAbort = false;
+    el.progressWrap.hidden = false;
+    el.pauseScanBtn.hidden = false;
+    el.pauseScanBtn.textContent = 'Pause Wiki Scan';
+
+    const total = missingKeys.length;
+    let completed = 0;
+
+    function updateProgress(msg) {
+      const pct = total > 0 ? Math.round((completed / total) * 100) : 100;
+      el.progressBarFill.style.width = `${pct}%`;
+      el.progressBarFill.parentElement.setAttribute('aria-valuenow', String(pct));
+      el.progressText.textContent = msg;
+    }
+
+    try {
+      // Phase 1: Batch existence check (40 titles per request)
+      updateProgress(`Checking ${total} unique items on eqlwiki.com…`);
+      const existingToParse = []; // { key, canonicalTitle }
+      const BATCH_SIZE = 40;
+
+      for (let i = 0; i < missingKeys.length; i += BATCH_SIZE) {
+        if (state.scanAbort) return;
+        while (state.scanPaused && !state.scanAbort) {
+          await new Promise(r => setTimeout(r, 200));
+        }
+
+        const batchKeys = missingKeys.slice(i, i + BATCH_SIZE);
+        const batchTitles = batchKeys.map(k => uniqueMap.get(k));
+        const res = await batchQueryWikiTitles(batchTitles);
+
+        // Build normalization + redirect maps
+        const normMap = new Map();
+        for (const n of res.query?.normalized || []) normMap.set(n.from, n.to);
+        const redirMap = new Map();
+        for (const r of res.query?.redirects || []) redirMap.set(r.from, r.to);
+
+        const pagesByTitle = new Map();
+        for (const p of Object.values(res.query?.pages || {})) {
+          pagesByTitle.set(p.title, p);
+        }
+
+        for (const k of batchKeys) {
+          const origTitle = uniqueMap.get(k);
+          let resolved = normMap.get(origTitle) || origTitle;
+          let hops = 0;
+          while (redirMap.has(resolved) && hops < 5) {
+            resolved = redirMap.get(resolved);
+            hops++;
+          }
+          const page = pagesByTitle.get(resolved);
+          if (!page || page.missing !== undefined) {
+            // Not found on eqlwiki
+            await saveCacheRecord({
+              key: k,
+              found: false,
+              canonicalTitle: origTitle,
+              quests: [],
+              tradeskills: [],
+              effects: [],
+              fetchedAt: Date.now(),
+            });
+            completed++;
+          } else {
+            existingToParse.push({ key: k, canonicalTitle: page.title });
+          }
+        }
+        updateProgress(`Existence check: ${Math.min(i + BATCH_SIZE, total)} / ${total} checked (${existingToParse.length} wiki pages to parse)…`);
+        updateMetaPills();
+        renderAll();
+      }
+
+      // Phase 2: Parse existing pages politely (concurrency = 3)
+      const CONCURRENCY = 3;
+      let cursor = 0;
+      let renderThrottle = 0;
+
+      async function worker() {
+        while (cursor < existingToParse.length && !state.scanAbort) {
+          while (state.scanPaused && !state.scanAbort) {
+            await new Promise(r => setTimeout(r, 200));
+          }
+          const job = existingToParse[cursor++];
+          if (!job) break;
+          try {
+            const parsed = await fetchWikiPageDetails(job.canonicalTitle);
+            await saveCacheRecord({
+              key: job.key,
+              ...parsed,
+              fetchedAt: Date.now(),
+            });
+          } catch (err) {
+            console.warn(`Wiki parse failed for ${job.canonicalTitle}:`, err);
+          }
+          completed++;
+          updateProgress(`Scanning eqlwiki.com: ${completed} / ${total} unique items (${state.wikiCache.size} cached)`);
+          renderThrottle++;
+          if (renderThrottle % 5 === 0 || completed === total) {
+            updateMetaPills();
+            renderAll();
+          }
+          await new Promise(r => setTimeout(r, 120));
+        }
+      }
+
+      await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+    } catch (err) {
+      el.progressText.textContent = `Wiki scan paused due to network error: ${err.message}. Click "Re-scan Uncached" to retry.`;
+    } finally {
+      state.scanning = false;
+      el.pauseScanBtn.hidden = true;
+      updateMetaPills();
+      renderAll();
+      if (!state.scanAbort && completed >= total) {
+        updateProgress(`Wiki scan complete — ${total} items indexed and cached locally.`);
+        setTimeout(() => {
+          if (!state.scanning) el.progressWrap.hidden = true;
+        }, 3500);
+      }
+    }
+  }
+
+  /* ---------------- UI Rendering ---------------- */
+
+  function updateMetaPills() {
+    const c = state.refData.counts || {};
+    const gen = state.refData.generatedAt ? new Date(state.refData.generatedAt).toLocaleDateString() : 'unknown';
+    el.refStatusPill.textContent = `Ref snapshot (${gen}): ${c.epic || 0} Epic · ${c.sky || 0} Sky · ${c.race || 0} Race · ${c.tradeskill || 0} TS`;
+    el.cacheStatusPill.textContent = `Wiki cache: ${state.wikiCache.size} items`;
+  }
+
+  function updateCharInfo() {
+    if (!state.rawRows.length) {
+      el.charInfo.innerHTML = 'No inventory loaded yet. Link or drop your <code>*-Inventory.txt</code> file to begin.';
+      return;
+    }
+    const serverPart = state.serverName ? ` (${escapeHtml(state.serverName)})` : '';
+    const linkedBadge = state.fileHandle ? ' · <em>Linked for 1-click refresh</em>' : '';
+    const when = state.loadedAt ? new Date(state.loadedAt).toLocaleTimeString() : '';
+    el.charInfo.innerHTML = `Loaded <strong>${escapeHtml(state.charName)}</strong>${serverPart} — ${state.rawRows.length} items from <code>${escapeHtml(state.fileName)}</code> at ${escapeHtml(when)}${linkedBadge}`;
+  }
+
+  function populateLocationFilter() {
+    const buckets = new Set(state.rawRows.map(r => r.bucket));
+    const ordered = ['Equipped', 'General Bags', 'Bank', 'Shared Bank', 'Personal', 'Hoard', 'Equipment', 'Augmentation', 'Activated', 'KeyRing', 'Other']
+      .filter(b => buckets.has(b));
+    el.locationSelect.innerHTML = '<option value="ALL">All Locations</option>' +
+      ordered.map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('');
+    if (!buckets.has(state.filterLocation)) state.filterLocation = 'ALL';
+    el.locationSelect.value = state.filterLocation;
+  }
+
+  function getFilteredEvaluatedRows() {
+    const evaluated = state.rawRows.map(evaluateRow);
+
+    // Update summary counts across ALL rows (before tag filter)
+    const counts = { total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Sell: 0, Unknown: 0 };
+    for (const r of evaluated) {
+      for (const t of r.tags) {
+        if (counts[t] !== undefined) counts[t]++;
+      }
+    }
+    document.getElementById('statTotal').textContent = counts.total;
+    document.getElementById('statEpic').textContent = counts.Epic;
+    document.getElementById('statSky').textContent = counts.Sky;
+    document.getElementById('statRace').textContent = counts.Race;
+    document.getElementById('statTradeskill').textContent = counts.Tradeskill;
+    document.getElementById('statQuest').textContent = counts.Quest;
+    document.getElementById('statEffect').textContent = counts.Effect;
+    document.getElementById('statSell').textContent = counts.Sell;
+    document.getElementById('statUnknown').textContent = counts.Unknown;
+
+    const q = state.searchQuery.trim().toLowerCase();
+
+    const filtered = evaluated.filter(r => {
+      if (state.filterLocation !== 'ALL' && r.bucket !== state.filterLocation) return false;
+      if (state.filterTag === 'KEEP') {
+        if (r.tags.includes('Sell') || r.tags.includes('Unknown') || r.tags.includes('Pending')) return false;
+      } else if (state.filterTag !== 'ALL') {
+        if (!r.tags.includes(state.filterTag)) return false;
+      }
+      if (q) {
+        const hay = `${r.name} ${r.baseName} ${r.id} ${r.location} ${r.tags.join(' ')} ${r.details.join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    // Sort
+    const dir = state.sortDir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      switch (state.sortKey) {
+        case 'name': return a.name.localeCompare(b.name) * dir;
+        case 'id': return (a.id - b.id) * dir;
+        case 'count': return (a.count - b.count) * dir;
+        case 'tags': {
+          const ai = TAG_ORDER.indexOf(a.tags[0]);
+          const bi = TAG_ORDER.indexOf(b.tags[0]);
+          return (ai - bi) * dir || a.name.localeCompare(b.name);
+        }
+        case 'location':
+        default:
+          return a.location.localeCompare(b.location, undefined, { numeric: true }) * dir || a.idx - b.idx;
+      }
+    });
+
+    return filtered;
+  }
+
+  function renderRowHtml(r) {
+    const wikiUrl = WIKI_BASE + encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    const normBadges = [];
+    if (r.isUpgraded) normBadges.push('<span class="norm-note" title="Evaluated as base item without +N">base lookup</span>');
+    if (r.isExaltation) normBadges.push('<span class="norm-note">Exaltation</span>');
+
+    const tagsHtml = r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t === 'Pending' ? 'Scanning…' : t)}</span>`).join('');
+
+    let detailsHtml = '';
+    if (r.details.length) {
+      detailsHtml = escapeHtml(r.details.join(' · '));
+    } else if (r.tags.includes('Sell')) {
+      detailsHtml = 'No Epic, Sky, Race, Tradeskill, Quest, or Effect found.';
+    } else if (r.tags.includes('Unknown')) {
+      const qEnc = encodeURIComponent(r.baseName);
+      detailsHtml = `Not found on eqlwiki or eqlegendstools.
+        <div class="quick-links">
+          <a href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">EQLWiki Search</a>
+          <a href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Allakhazam</a>
+          <a href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Google</a>
+        </div>`;
+    } else {
+      detailsHtml = 'Queued for eqlwiki.com lookup…';
+    }
+
+    return `<tr data-row-idx="${r.idx}">
+      <td class="loc-cell">${escapeHtml(r.location)}</td>
+      <td>
+        <a class="item-name-main" href="${wikiUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${escapeHtml(r.name)}</a>
+        ${normBadges.join('')}
+      </td>
+      <td class="num">${r.id}</td>
+      <td class="num">${r.count}</td>
+      <td><div class="tags-cell">${tagsHtml}</div></td>
+      <td class="details-cell">${detailsHtml}</td>
+    </tr>`;
+  }
+
+  function renderAll() {
+    if (!state.rawRows.length) {
+      el.emptyState.hidden = false;
+      el.flatTableWrap.hidden = true;
+      el.groupedWrap.hidden = true;
+      el.visibleCountText.textContent = 'Showing 0 items';
+      return;
+    }
+
+    el.emptyState.hidden = true;
+    const rows = getFilteredEvaluatedRows();
+    el.visibleCountText.textContent = `Showing ${rows.length} of ${state.rawRows.length} items`;
+
+    // Update sort indicators
+    document.querySelectorAll('.inv-table th.sortable').forEach(th => {
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (th.dataset.sort === state.sortKey) {
+        th.classList.add(state.sortDir === 'asc' ? 'sort-asc' : 'sort-desc');
+      }
+    });
+
+    if (state.viewMode === 'flat') {
+      el.flatTableWrap.hidden = false;
+      el.groupedWrap.hidden = true;
+      el.tableBody.innerHTML = rows.map(renderRowHtml).join('');
+    } else {
+      el.flatTableWrap.hidden = true;
+      el.groupedWrap.hidden = false;
+      const groups = new Map();
+      for (const r of rows) {
+        const container = r.location.split('-')[0].trim() || 'Other';
+        if (!groups.has(container)) groups.set(container, []);
+        groups.get(container).push(r);
+      }
+      el.groupedWrap.innerHTML = [...groups.entries()].map(([grpName, grpRows]) => {
+        const sellCount = grpRows.filter(x => x.tags.includes('Sell')).length;
+        return `<details class="loc-group" open>
+          <summary>
+            <span>${escapeHtml(grpName)}</span>
+            <span class="group-summary-counts">${grpRows.length} ${grpRows.length === 1 ? 'item' : 'items'}${sellCount ? ` · ${sellCount} Sell` : ''}</span>
+          </summary>
+          <div class="table-wrap" style="border:0;border-radius:0;">
+            <table class="inv-table">
+              <thead>
+                <tr>
+                  <th>Location</th>
+                  <th>Item Name</th>
+                  <th class="num">ID</th>
+                  <th class="num">Qty</th>
+                  <th>Tags</th>
+                  <th>Details / Why</th>
+                </tr>
+              </thead>
+              <tbody>${grpRows.map(renderRowHtml).join('')}</tbody>
+            </table>
+          </div>
+        </details>`;
+      }).join('');
+    }
+  }
+
+  /* ---------------- Item Detail Dialog ---------------- */
+
+  function openItemDialog(rowIdx) {
+    const raw = state.rawRows[rowIdx];
+    if (!raw) return;
+    const r = evaluateRow(raw);
+
+    el.dlgTitle.textContent = r.name;
+    el.dlgSubtitle.textContent = `Location: ${r.location} · ID: ${r.id} · Qty: ${r.count}${r.baseName !== r.name ? ` · Evaluated as: "${r.baseName}"` : ''}`;
+
+    const sections = [];
+    sections.push(`<div class="dlg-section">
+      <h3>Assigned Tags</h3>
+      <div class="tags-cell">${r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}</div>
+    </div>`);
+
+    if (r.epicHits.length) {
+      sections.push(`<div class="dlg-section"><h3>Epic Quests (eqlegendstools.com)</h3><ul>${r.epicHits.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+    if (r.skyHits.length) {
+      sections.push(`<div class="dlg-section"><h3>Plane of Sky (eqlegendstools.com)</h3><ul>${r.skyHits.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+    if (r.raceHits.length) {
+      sections.push(`<div class="dlg-section"><h3>Race Unlocks (eqlegendstools.com)</h3><ul>${r.raceHits.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+    const allTs = [...new Set([...r.tsGuideHits, ...(r.wiki?.tradeskills || [])])];
+    if (allTs.length) {
+      sections.push(`<div class="dlg-section"><h3>Tradeskills</h3><ul>${allTs.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+    if (r.wiki?.quests?.length) {
+      sections.push(`<div class="dlg-section"><h3>Related Quests (eqlwiki.com)</h3><ul>${r.wiki.quests.map(x => `<li><a href="${WIKI_BASE}${encodeURIComponent(x.replace(/ /g, '_'))}" target="_blank" rel="noopener">${escapeHtml(x)}</a></li>`).join('')}</ul></div>`);
+    }
+    if (r.wiki?.effects?.length) {
+      sections.push(`<div class="dlg-section"><h3>Effects / Focus (eqlwiki.com)</h3><ul>${r.wiki.effects.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+
+    const qEnc = encodeURIComponent(r.baseName);
+    const wikiUrl = WIKI_BASE + encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
+    sections.push(`<div class="dlg-section">
+      <h3>External Links</h3>
+      <div class="dlg-links">
+        <a class="btn btn-secondary btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">Open on EQLWiki</a>
+        <a class="btn btn-secondary btn-sm" href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener">Search EQLWiki</a>
+        <a class="btn btn-secondary btn-sm" href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener">Allakhazam</a>
+        <a class="btn btn-secondary btn-sm" href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener">Google</a>
+      </div>
+    </div>`);
+
+    el.dlgBody.innerHTML = sections.join('');
+    el.itemDialog.showModal();
+  }
+
+  /* ---------------- CSV Export ---------------- */
+
+  function exportFilteredCsv() {
+    const rows = getFilteredEvaluatedRows();
+    const header = ['Location', 'Bucket', 'Name', 'EvaluatedName', 'ID', 'Count', 'Tags', 'Details'];
+    const csvEscape = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines = [header.join(',')];
+    for (const r of rows) {
+      lines.push([
+        r.location,
+        r.bucket,
+        r.name,
+        r.baseName,
+        r.id,
+        r.count,
+        r.tags.join('; '),
+        r.details.join(' | '),
+      ].map(csvEscape).join(','));
+    }
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${state.charName || 'inventory'}-cleaned-${state.filterTag.toLowerCase()}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  /* ---------------- File Loading (Link + Import + Drop) ---------------- */
+
+  async function readFileObject(file) {
+    const text = await file.text();
+    parseInventoryText(text, file.name);
+  }
+
+  async function linkFileWithPicker() {
+    if (!window.showOpenFilePicker) {
+      alert('Your browser does not support File System Access linking (available in Chrome/Edge on localhost or HTTPS). Use "Import .txt File" or drag & drop instead.');
+      return;
+    }
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        multiple: false,
+        types: [{ description: 'EverQuest Inventory File', accept: { 'text/plain': ['.txt'] } }],
+      });
+      state.fileHandle = handle;
+      el.refreshFileBtn.disabled = false;
+      const file = await handle.getFile();
+      await readFileObject(file);
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        console.error('File link failed:', err);
+      }
+    }
+  }
+
+  async function refreshLinkedFile() {
+    if (!state.fileHandle) return;
+    try {
+      const file = await state.fileHandle.getFile();
+      await readFileObject(file);
+    } catch (err) {
+      alert(`Could not re-read linked file: ${err.message}. Try clicking "Link Inventory File" again.`);
+    }
+  }
+
+  /* ---------------- Event Listeners ---------------- */
+
+  el.linkFileBtn.addEventListener('click', linkFileWithPicker);
+  el.refreshFileBtn.addEventListener('click', refreshLinkedFile);
+
+  el.fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      state.fileHandle = null;
+      el.refreshFileBtn.disabled = true;
+      await readFileObject(file);
+      el.fileInput.value = '';
+    }
+  });
+
+  // Drag & drop
+  ['dragenter', 'dragover'].forEach(evt => {
+    el.dropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      el.dropZone.classList.add('drag-over');
+    });
+  });
+  ['dragleave', 'drop'].forEach(evt => {
+    el.dropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      el.dropZone.classList.remove('drag-over');
+    });
+  });
+  el.dropZone.addEventListener('drop', async (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      state.fileHandle = null;
+      el.refreshFileBtn.disabled = true;
+      await readFileObject(file);
+    }
+  });
+
+  el.clearCacheBtn.addEventListener('click', () => {
+    if (confirm('Clear all locally cached eqlwiki.com item lookups?')) {
+      clearWikiCache();
+    }
+  });
+
+  el.pauseScanBtn.addEventListener('click', () => {
+    state.scanPaused = !state.scanPaused;
+    el.pauseScanBtn.textContent = state.scanPaused ? 'Resume Wiki Scan' : 'Pause Wiki Scan';
+  });
+
+  el.rescanBtn.addEventListener('click', () => startWikiScan());
+
+  // Stat cards click -> filter tag
+  el.summaryGrid.addEventListener('click', (e) => {
+    const card = e.target.closest('.stat-card');
+    if (!card) return;
+    const tag = card.dataset.tagFilter;
+    state.filterTag = tag;
+    el.tagSelect.value = tag;
+    document.querySelectorAll('.stat-card').forEach(c => c.classList.toggle('active', c === card));
+    renderAll();
+  });
+
+  el.tagSelect.addEventListener('change', () => {
+    state.filterTag = el.tagSelect.value;
+    document.querySelectorAll('.stat-card').forEach(c => c.classList.toggle('active', c.dataset.tagFilter === state.filterTag));
+    renderAll();
+  });
+
+  el.locationSelect.addEventListener('change', () => {
+    state.filterLocation = el.locationSelect.value;
+    renderAll();
+  });
+
+  el.viewModeSelect.addEventListener('change', () => {
+    state.viewMode = el.viewModeSelect.value;
+    renderAll();
+  });
+
+  el.searchInput.addEventListener('input', () => {
+    state.searchQuery = el.searchInput.value;
+    renderAll();
+  });
+
+  el.exportCsvBtn.addEventListener('click', exportFilteredCsv);
+
+  // Table header sorting
+  document.querySelectorAll('.inv-table th.sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const key = th.dataset.sort;
+      if (state.sortKey === key) {
+        state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortKey = key;
+        state.sortDir = 'asc';
+      }
+      renderAll();
+    });
+  });
+
+  // Row click -> detail dialog
+  document.getElementById('resultsSection').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-row-idx]');
+    if (!tr) return;
+    openItemDialog(Number(tr.dataset.rowIdx));
+  });
+
+  el.dlgCloseBtn.addEventListener('click', () => el.itemDialog.close());
+  el.itemDialog.addEventListener('click', (e) => {
+    if (e.target === el.itemDialog) el.itemDialog.close();
+  });
+
+  /* ---------------- Boot ---------------- */
+
+  async function init() {
+    if (!window.showOpenFilePicker) {
+      el.linkFileBtn.title = 'One-click file linking requires Chrome/Edge on localhost or HTTPS';
+    }
+    updateMetaPills();
+    await loadAllCache();
+    updateMetaPills();
+
+    // Restore last loaded inventory from localStorage if present
+    try {
+      const saved = localStorage.getItem(STORAGE_LAST_INV);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.text) {
+          parseInventoryText(parsed.text, parsed.fileName);
+        }
+      }
+    } catch (_) {
+      // Ignore corrupt storage
+    }
+  }
+
+  init();
+})();
