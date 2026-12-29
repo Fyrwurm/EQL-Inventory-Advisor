@@ -356,9 +356,18 @@
       const headingWrap = target.closest('.mw-heading') || target.closest('h2, h3') || target;
       const items = [];
       let sib = headingWrap.nextElementSibling;
-      while (sib && !sib.classList.contains('mw-heading') && !/^H[1-3]$/.test(sib.tagName)) {
+      while (
+        sib &&
+        !sib.classList.contains('mw-heading') &&
+        !/^H[1-3]$/.test(sib.tagName) &&
+        sib.id !== 'catlinks' &&
+        !sib.classList.contains('catlinks') &&
+        !sib.classList.contains('printfooter')
+      ) {
         if (!sib.classList.contains('esec') && !sib.querySelector('.esec')) {
           for (const a of sib.querySelectorAll('a')) {
+            const href = a.getAttribute('href') || '';
+            if (href.startsWith('/Category:') || href.startsWith('/Special:')) continue;
             const label = (a.textContent || '').trim();
             if (label && !items.includes(label)) items.push(label);
           }
@@ -445,9 +454,18 @@
       const headingWrap = target.closest('.mw-heading') || target.closest('h2, h3') || target;
       const items = [];
       let sib = headingWrap.nextElementSibling;
-      while (sib && !sib.classList.contains('mw-heading') && !/^H[1-3]$/.test(sib.tagName)) {
+      while (
+        sib &&
+        !sib.classList.contains('mw-heading') &&
+        !/^H[1-3]$/.test(sib.tagName) &&
+        sib.id !== 'catlinks' &&
+        !sib.classList.contains('catlinks') &&
+        !sib.classList.contains('printfooter')
+      ) {
         if (!sib.classList.contains('esec') && !sib.querySelector('.esec')) {
           for (const a of sib.querySelectorAll('a')) {
+            const href = a.getAttribute('href') || '';
+            if (href.startsWith('/Category:') || href.startsWith('/Special:')) continue;
             const label = (a.textContent || '').trim();
             if (label && !items.includes(label)) items.push(label);
           }
@@ -486,28 +504,77 @@
     };
   }
 
+  function hasStaticRefHit(key) {
+    const ref = state.refData;
+    return Boolean(
+      ref.epic?.[key]?.length ||
+      ref.sky?.[key]?.length ||
+      ref.race?.[key]?.length ||
+      ref.tradeskill?.[key]?.length
+    );
+  }
+
+  function needsP99CrossRef(key, rec) {
+    if (!state.p99FallbackEnabled || !rec || rec.p99Checked) return false;
+    // Cross-reference if not found on eqlwiki OR if it would currently be marked "Sell" (no hits anywhere)
+    if (!rec.found) return true;
+    const hasWikiHit = Boolean(rec.quests?.length || rec.tradeskills?.length || rec.effects?.length);
+    return !hasWikiHit && !hasStaticRefHit(key);
+  }
+
+  function mergeWithP99(existing, p99) {
+    if (!existing || !existing.found) {
+      return { ...p99, p99Checked: true, fetchedAt: Date.now() };
+    }
+    const quests = [...new Set([...(existing.quests || []), ...(p99.quests || [])])];
+    const tradeskills = [...new Set([...(existing.tradeskills || []), ...(p99.tradeskills || [])])];
+    const effects = [...new Set([...(existing.effects || []), ...(p99.effects || [])])];
+    const p99Added =
+      quests.length > (existing.quests?.length || 0) ||
+      tradeskills.length > (existing.tradeskills?.length || 0) ||
+      effects.length > (existing.effects?.length || 0);
+    return {
+      ...existing,
+      found: true,
+      source: p99Added ? 'eqlwiki+p99' : (existing.source || 'eqlwiki'),
+      p99Checked: true,
+      p99Added,
+      quests,
+      tradeskills,
+      effects,
+      fetchedAt: Date.now(),
+    };
+  }
+
   async function startWikiScan() {
     if (state.scanning) {
       state.scanAbort = true;
       await new Promise(r => setTimeout(r, 250));
     }
 
-    // Collect unique uncached items (or previously not-found items when local P99 fallback is available)
+    // Collect unique uncached items AND previously cached Unknown/Sell items needing P99 cross-reference
     const uniqueMap = new Map();
-    const p99OnlyQueue = [];
+    const p99Queue = [];
+    const p99QueuedKeys = new Set();
+
+    function enqueueP99(key, itemName) {
+      if (!p99QueuedKeys.has(key)) {
+        p99QueuedKeys.add(key);
+        p99Queue.push({ key, itemName });
+      }
+    }
+
     for (const row of state.rawRows) {
       const cached = state.wikiCache.get(row.key);
       if (!cached && !uniqueMap.has(row.key)) {
         uniqueMap.set(row.key, row.baseName);
-      } else if (cached && !cached.found && state.p99FallbackEnabled && !cached.p99Checked && !uniqueMap.has(row.key)) {
-        if (!p99OnlyQueue.some(x => x.key === row.key)) {
-          p99OnlyQueue.push({ key: row.key, itemName: row.baseName });
-        }
+      } else if (needsP99CrossRef(row.key, cached) && !uniqueMap.has(row.key)) {
+        enqueueP99(row.key, row.baseName);
       }
     }
 
     const missingKeys = [...uniqueMap.keys()];
-    if (missingKeys.length === 0 && p99OnlyQueue.length === 0) {
+    if (missingKeys.length === 0 && p99Queue.length === 0) {
       el.progressWrap.hidden = true;
       el.pauseScanBtn.hidden = true;
       return;
@@ -520,7 +587,7 @@
     el.pauseScanBtn.hidden = false;
     el.pauseScanBtn.textContent = 'Pause Wiki Scan';
 
-    const total = missingKeys.length + p99OnlyQueue.length;
+    let total = missingKeys.length + p99Queue.length;
     let completed = 0;
 
     function updateProgress(msg) {
@@ -568,7 +635,7 @@
           const page = pagesByTitle.get(resolved);
           if (!page || page.missing !== undefined) {
             if (state.p99FallbackEnabled) {
-              p99OnlyQueue.push({ key: k, itemName: origTitle });
+              enqueueP99(k, origTitle);
             } else {
               // Not found on eqlwiki
               await saveCacheRecord({
@@ -585,7 +652,7 @@
               completed++;
             }
           } else {
-            existingToParse.push({ key: k, canonicalTitle: page.title });
+            existingToParse.push({ key: k, canonicalTitle: page.title, itemName: origTitle });
           }
         }
         updateProgress(`Existence check: ${Math.min(i + BATCH_SIZE, total)} / ${total} checked (${existingToParse.length} wiki pages to parse)…`);
@@ -607,11 +674,17 @@
           if (!job) break;
           try {
             const parsed = await fetchWikiPageDetails(job.canonicalTitle);
-            await saveCacheRecord({
+            const rec = {
               key: job.key,
               ...parsed,
+              p99Checked: false,
               fetchedAt: Date.now(),
-            });
+            };
+            await saveCacheRecord(rec);
+            if (needsP99CrossRef(job.key, rec)) {
+              enqueueP99(job.key, job.itemName || job.canonicalTitle);
+              total++;
+            }
           } catch (err) {
             console.warn(`Wiki parse failed for ${job.canonicalTitle}:`, err);
           }
@@ -628,28 +701,26 @@
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-      // Phase 3: Local P99 Wiki fallback for items not found on eqlwiki.com
-      if (state.p99FallbackEnabled && p99OnlyQueue.length > 0 && !state.scanAbort) {
+      // Phase 3: Local P99 Wiki cross-reference for Unknown items AND Sell candidates (items with no eqlwiki hits)
+      if (state.p99FallbackEnabled && p99Queue.length > 0 && !state.scanAbort) {
         let p99Cursor = 0;
         async function p99Worker() {
-          while (p99Cursor < p99OnlyQueue.length && !state.scanAbort) {
+          while (p99Cursor < p99Queue.length && !state.scanAbort) {
             while (state.scanPaused && !state.scanAbort) {
               await new Promise(r => setTimeout(r, 200));
             }
-            const job = p99OnlyQueue[p99Cursor++];
+            const job = p99Queue[p99Cursor++];
             if (!job) break;
             try {
-              const parsed = await fetchP99PageDetails(job.itemName);
-              await saveCacheRecord({
-                key: job.key,
-                ...parsed,
-                fetchedAt: Date.now(),
-              });
+              const p99Data = await fetchP99PageDetails(job.itemName);
+              const existing = state.wikiCache.get(job.key);
+              const merged = mergeWithP99(existing, p99Data);
+              await saveCacheRecord({ key: job.key, ...merged });
             } catch (err) {
-              console.warn(`P99 fallback failed for ${job.itemName}:`, err);
+              console.warn(`P99 cross-reference failed for ${job.itemName}:`, err);
             }
             completed++;
-            updateProgress(`Fallback scan on p99.funcamp.net: ${completed} / ${total} unique items`);
+            updateProgress(`Cross-referencing p99.funcamp.net: ${completed} / ${total} checks`);
             updateMetaPills();
             renderAll();
             await new Promise(r => setTimeout(r, 150));
@@ -767,7 +838,9 @@
     const normBadges = [];
     if (r.isUpgraded) normBadges.push('<span class="norm-note" title="Evaluated as base item without +N">base lookup</span>');
     if (r.isExaltation) normBadges.push('<span class="norm-note">Exaltation</span>');
-    if (r.wiki?.found && r.wiki?.source === 'p99') normBadges.push('<span class="norm-note" title="Matched via p99.funcamp.net fallback">P99</span>');
+    if (r.wiki?.found && (r.wiki?.source === 'p99' || r.wiki?.p99Added)) {
+      normBadges.push('<span class="norm-note" title="Cross-referenced via p99.funcamp.net">P99</span>');
+    }
 
     const tagsHtml = r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t === 'Pending' ? 'Scanning…' : t)}</span>`).join('');
 
@@ -775,8 +848,11 @@
     if (r.details.length) {
       detailsHtml = escapeHtml(r.details.join(' · '));
     } else if (r.tags.includes('Sell')) {
-      const via = r.wiki?.source === 'p99' ? ' (verified on P99 Wiki)' : '';
-      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, or Effect found${via}.`;
+      const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
+      const via = r.wiki?.p99Checked
+        ? ' (cross-referenced on EQLWiki + P99)'
+        : ` — <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Check P99 Wiki</a>`;
+      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, or Effect found${via}`;
     } else if (r.tags.includes('Unknown')) {
       const qEnc = encodeURIComponent(r.baseName);
       const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
