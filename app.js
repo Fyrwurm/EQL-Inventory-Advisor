@@ -5,6 +5,9 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
+  // Optional: set to your deployed Cloudflare Worker URL (e.g. 'https://eql-inventory-proxy.<subdomain>.workers.dev')
+  // Leave blank to auto-detect local mode (/local-api) when running start-local.bat.
+  const PROXY_BASE_URL = '';
   const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v8';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
@@ -38,6 +41,7 @@
     scanning: false,
     scanPaused: false,
     scanAbort: false,
+    proxyBaseUrl: '',
     p99FallbackEnabled: false,
     lucyFallbackEnabled: false,
   };
@@ -654,7 +658,8 @@
   }
 
   async function fetchP99PageDetails(itemName) {
-    const resp = await fetch(`/local-api/p99?page=${encodeURIComponent(itemName)}`);
+    if (!state.proxyBaseUrl) return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [], reagents: [] };
+    const resp = await fetch(`${state.proxyBaseUrl}/p99?page=${encodeURIComponent(itemName)}`);
     if (!resp.ok) return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [], reagents: [] };
     const data = await resp.json();
     if (!data.found || !data.html) {
@@ -790,9 +795,9 @@
   }
 
   async function fetchLucyFlags(itemId) {
-    if (!itemId || !state.lucyFallbackEnabled) return null;
+    if (!itemId || !state.lucyFallbackEnabled || !state.proxyBaseUrl) return null;
     try {
-      const resp = await fetch(`/local-api/lucy?id=${encodeURIComponent(itemId)}`);
+      const resp = await fetch(`${state.proxyBaseUrl}/lucy?id=${encodeURIComponent(itemId)}`);
       if (!resp.ok) return null;
       return await resp.json();
     } catch (_) {
@@ -1116,8 +1121,10 @@
     const c = state.refData.counts || {};
     const gen = state.refData.generatedAt ? new Date(state.refData.generatedAt).toLocaleDateString() : 'unknown';
     el.refStatusPill.textContent = `Ref snapshot (${gen}): ${c.epic || 0} Epic · ${c.sky || 0} Sky · ${c.race || 0} Race · ${c.tradeskill || 0} TS`;
-    const p99Mode = state.p99FallbackEnabled ? ' · P99 fallback active' : '';
-    el.cacheStatusPill.textContent = `Wiki cache: ${state.wikiCache.size} items${p99Mode}`;
+    const fallbackLabel = (state.p99FallbackEnabled && state.lucyFallbackEnabled)
+      ? ' · P99 + Lucy active'
+      : (state.p99FallbackEnabled ? ' · P99 fallback active' : '');
+    el.cacheStatusPill.textContent = `Wiki cache: ${state.wikiCache.size} items${fallbackLabel}`;
   }
 
   function updateCharInfo() {
@@ -1568,17 +1575,29 @@
     if (!window.showOpenFilePicker) {
       el.linkFileBtn.title = 'One-click file linking requires Chrome/Edge on localhost or HTTPS';
     }
-    // Detect if running via start-local.ps1 (enables automatic p99.funcamp.net & Lucy fallbacks)
-    try {
-      const capResp = await fetch('/local-api/capabilities', { cache: 'no-store' });
-      if (capResp.ok) {
-        const caps = await capResp.json();
-        state.p99FallbackEnabled = Boolean(caps?.p99Fallback);
-        state.lucyFallbackEnabled = Boolean(caps?.lucyFallback);
+    // Detect proxy backend: 1) ?proxy= URL param, 2) configured PROXY_BASE_URL (Cloudflare Worker), 3) local start-local.ps1 (/local-api)
+    const urlProxy = new URLSearchParams(window.location.search).get('proxy') || '';
+    const candidateBases = [
+      urlProxy.replace(/\/+$/, ''),
+      PROXY_BASE_URL.replace(/\/+$/, ''),
+      '/local-api',
+    ].filter(Boolean);
+
+    for (const base of candidateBases) {
+      try {
+        const capResp = await fetch(`${base}/capabilities`, { cache: 'no-store' });
+        if (capResp.ok) {
+          const caps = await capResp.json();
+          if (caps?.p99Fallback || caps?.lucyFallback) {
+            state.proxyBaseUrl = base;
+            state.p99FallbackEnabled = Boolean(caps?.p99Fallback);
+            state.lucyFallbackEnabled = Boolean(caps?.lucyFallback);
+            break;
+          }
+        }
+      } catch (_) {
+        // Try next candidate
       }
-    } catch (_) {
-      state.p99FallbackEnabled = false;
-      state.lucyFallbackEnabled = false;
     }
 
     updateMetaPills();
