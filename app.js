@@ -4,12 +4,12 @@
   const WIKI_API = 'https://eqlwiki.com/api.php';
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v2';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v3';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
 
-  const TAG_ORDER = ['Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Sell', 'Unknown', 'Pending'];
+  const TAG_ORDER = ['Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents', 'Sell', 'Unknown', 'Pending'];
 
   const state = {
     refData: window.EQL_REFERENCE_DATA || { sky: {}, epic: {}, race: {}, tradeskill: {}, counts: {} },
@@ -291,6 +291,13 @@
       details.push(`Effect${srcLabel}: ${wikiEffects.slice(0, 2).join('; ')}`);
     }
 
+    const wikiReagents = wiki?.reagents || [];
+    if (wikiReagents.length) {
+      tags.push('Reagents');
+      const srcLabel = wiki?.source === 'p99' ? ' (P99)' : '';
+      details.push(`Reagent${srcLabel}: ${wikiReagents.slice(0, 2).join('; ')}`);
+    }
+
     if (tags.length === 0) {
       if (!wiki) {
         tags.push('Pending');
@@ -340,7 +347,7 @@
     if (!resp.ok) throw new Error(`Wiki parse HTTP ${resp.status}`);
     const data = await resp.json();
     if (data.error || !data.parse) {
-      return { found: false, canonicalTitle, quests: [], tradeskills: [], effects: [] };
+      return { found: false, canonicalTitle, quests: [], tradeskills: [], effects: [], reagents: [] };
     }
 
     const html = data.parse.text?.['*'] || '';
@@ -427,6 +434,21 @@
       }
     }
 
+    // 4) Spell Reagents (e.g. "Used as a reagent for Enduring Breath", "Reagent for Symbol spells", "reagent for the spell Levitate")
+    const reagents = [];
+    const plainLines = (doc.body?.textContent || '').split(/\r?\n/);
+    for (const rawLine of plainLines) {
+      const line = rawLine.replace(/\s+/g, ' ').trim();
+      if (/\breagent\s+for\b/i.test(line) && line.length <= 220 && !reagents.includes(line)) {
+        reagents.push(line);
+      }
+    }
+    if (reagents.length === 0) {
+      for (const cat of categories) {
+        if (/Reagents?$/i.test(cat)) reagents.push(cat);
+      }
+    }
+
     return {
       found: true,
       source: 'eqlwiki',
@@ -434,21 +456,22 @@
       quests,
       tradeskills,
       effects,
+      reagents,
     };
   }
 
   async function fetchP99PageDetails(itemName) {
     const resp = await fetch(`/local-api/p99?page=${encodeURIComponent(itemName)}`);
-    if (!resp.ok) return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+    if (!resp.ok) return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [], reagents: [] };
     const data = await resp.json();
     if (!data.found || !data.html) {
-      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [], reagents: [] };
     }
 
     const doc = new DOMParser().parseFromString(data.html, 'text/html');
     // Check if MediaWiki returned a "noarticletext" page
     if (doc.querySelector('.noarticletext')) {
-      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [] };
+      return { found: false, source: 'p99', p99Checked: true, canonicalTitle: itemName, quests: [], tradeskills: [], effects: [], reagents: [] };
     }
 
     function extractSectionLinks(headingId) {
@@ -494,15 +517,20 @@
       }
     }
 
-    // Extract Effect lines from the item stats box text
+    // Extract Effect & Reagent lines from the item content text
     const effects = [];
+    const reagents = [];
     const contentEl = doc.getElementById('mw-content-text') || doc.body;
     const textLines = (contentEl.innerText || contentEl.textContent || '').split(/\r?\n/);
-    for (const line of textLines) {
+    for (const rawLine of textLines) {
+      const line = rawLine.replace(/\s+/g, ' ').trim();
       const m = line.match(/Effect:\s*(.+)/i);
       if (m) {
-        const cleaned = m[1].replace(/\s+/g, ' ').trim();
+        const cleaned = m[1].trim();
         if (cleaned && !effects.includes(cleaned)) effects.push(cleaned);
+      }
+      if (/\breagent\s+for\b/i.test(line) && line.length <= 220 && !reagents.includes(line)) {
+        reagents.push(line);
       }
     }
     if (effects.length === 0) {
@@ -510,6 +538,11 @@
         if (/Worn Effects|Clickies|Focus Effect/i.test(cat) && !effects.includes(cat)) {
           effects.push(cat);
         }
+      }
+    }
+    if (reagents.length === 0) {
+      for (const cat of p99Categories) {
+        if (/Reagents?$/i.test(cat) && !reagents.includes(cat)) reagents.push(cat);
       }
     }
 
@@ -524,6 +557,7 @@
       quests,
       tradeskills,
       effects,
+      reagents,
     };
   }
 
@@ -541,7 +575,7 @@
     if (!state.p99FallbackEnabled || !rec || rec.p99Checked) return false;
     // Cross-reference if not found on eqlwiki OR if it would currently be marked "Sell" (no hits anywhere)
     if (!rec.found) return true;
-    const hasWikiHit = Boolean(rec.quests?.length || rec.tradeskills?.length || rec.effects?.length);
+    const hasWikiHit = Boolean(rec.quests?.length || rec.tradeskills?.length || rec.effects?.length || rec.reagents?.length);
     return !hasWikiHit && !hasStaticRefHit(key);
   }
 
@@ -552,10 +586,12 @@
     const quests = [...new Set([...(existing.quests || []), ...(p99.quests || [])])];
     const tradeskills = [...new Set([...(existing.tradeskills || []), ...(p99.tradeskills || [])])];
     const effects = [...new Set([...(existing.effects || []), ...(p99.effects || [])])];
+    const reagents = [...new Set([...(existing.reagents || []), ...(p99.reagents || [])])];
     const p99Added =
       quests.length > (existing.quests?.length || 0) ||
       tradeskills.length > (existing.tradeskills?.length || 0) ||
-      effects.length > (existing.effects?.length || 0);
+      effects.length > (existing.effects?.length || 0) ||
+      reagents.length > (existing.reagents?.length || 0);
     return {
       ...existing,
       found: true,
@@ -565,6 +601,7 @@
       quests,
       tradeskills,
       effects,
+      reagents,
       fetchedAt: Date.now(),
     };
   }
@@ -802,7 +839,7 @@
     const evaluated = state.rawRows.map(evaluateRow);
 
     // Update summary counts across ALL rows (before tag filter)
-    const counts = { total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Sell: 0, Unknown: 0 };
+    const counts = { total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0, Sell: 0, Unknown: 0 };
     for (const r of evaluated) {
       for (const t of r.tags) {
         if (counts[t] !== undefined) counts[t]++;
@@ -815,6 +852,7 @@
     document.getElementById('statTradeskill').textContent = counts.Tradeskill;
     document.getElementById('statQuest').textContent = counts.Quest;
     document.getElementById('statEffect').textContent = counts.Effect;
+    document.getElementById('statReagents').textContent = counts.Reagents;
     document.getElementById('statSell').textContent = counts.Sell;
     document.getElementById('statUnknown').textContent = counts.Unknown;
 
@@ -875,7 +913,7 @@
       const via = r.wiki?.p99Checked
         ? ' (cross-referenced on EQLWiki + P99)'
         : ` — <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Check P99 Wiki</a>`;
-      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, or Effect found${via}`;
+      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, Effect, or Reagent found${via}`;
     } else if (r.tags.includes('Unknown')) {
       const qEnc = encodeURIComponent(r.baseName);
       const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
@@ -998,6 +1036,9 @@
     }
     if (r.wiki?.effects?.length) {
       sections.push(`<div class="dlg-section"><h3>Effects / Focus (eqlwiki.com)</h3><ul>${r.wiki.effects.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
+    }
+    if (r.wiki?.reagents?.length) {
+      sections.push(`<div class="dlg-section"><h3>Spell Reagents</h3><ul>${r.wiki.reagents.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
     }
 
     const qEnc = encodeURIComponent(r.baseName);

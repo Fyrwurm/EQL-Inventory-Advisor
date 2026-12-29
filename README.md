@@ -14,6 +14,7 @@ Every non-empty item is evaluated (with `+N` upgrade suffixes stripped so `+N` i
 | **Tradeskill** | `eqlegendstools.com/tradeskills/` (all 9 skill guides) + `eqlwiki.com` `Tradeskill recipes` & ingredient categories |
 | **Quest** | `eqlwiki.com` `Related quests` section (live MediaWiki API, cached in IndexedDB) |
 | **Effect** | `eqlwiki.com` `focus_effect`, Worn effects, Clicky effects, and effect categories |
+| **Reagents** | `eqlwiki.com` & `p99.funcamp.net` spell reagent notes (e.g., `"Used as a reagent for ..."`, `"Reagent for ..."`) |
 | **Sell** | Found on `eqlwiki.com` with none of the above tags |
 | **Unknown** | Not found on `eqlwiki.com`, `eqlegendstools.com`, or (in local mode) `p99.funcamp.net` — includes quick links to EQLWiki Search, P99 Wiki, Allakhazam, and Google |
 
