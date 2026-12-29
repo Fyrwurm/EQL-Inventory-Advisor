@@ -39,6 +39,26 @@
   --tag-reagents-fg: #5eead4;
   --tag-reagents-bd: rgba(45, 212, 191, 0.55);
 
+  --tag-key-bg: rgba(234, 179, 8, 0.2);
+  --tag-key-fg: #fef08a;
+  --tag-key-bd: rgba(234, 179, 8, 0.55);
+
+  --tag-container-bg: rgba(180, 130, 80, 0.22);
+  --tag-container-fg: #fdba74;
+  --tag-container-bd: rgba(251, 146, 60, 0.5);
+
+  --tag-food-bg: rgba(132, 204, 22, 0.2);
+  --tag-food-fg: #bef264;
+  --tag-food-bd: rgba(132, 204, 22, 0.5);
+
+  --tag-void-bg: rgba(139, 92, 246, 0.25);
+  --tag-void-fg: #c4b5fd;
+  --tag-void-bd: rgba(139, 92, 246, 0.6);
+
+  --tag-mote-bg: rgba(34, 211, 238, 0.2);
+  --tag-mote-fg: #67e8f9;
+  --tag-mote-bd: rgba(34, 211, 238, 0.55);
+
   --tag-sell-bg: rgba(248, 113, 113, 0.18);
   --tag-sell-fg: #fca5a5;
   --tag-sell-bd: rgba(248, 113, 113, 0.5);
@@ -368,6 +388,11 @@ a:hover {
 .stat-card.tag-quest .stat-value { color: var(--tag-quest-fg); }
 .stat-card.tag-effect .stat-value { color: var(--tag-effect-fg); }
 .stat-card.tag-reagents .stat-value { color: var(--tag-reagents-fg); }
+.stat-card.tag-key .stat-value { color: var(--tag-key-fg); }
+.stat-card.tag-container .stat-value { color: var(--tag-container-fg); }
+.stat-card.tag-food .stat-value { color: var(--tag-food-fg); }
+.stat-card.tag-void .stat-value { color: var(--tag-void-fg); }
+.stat-card.tag-mote .stat-value { color: var(--tag-mote-fg); }
 .stat-card.tag-sell .stat-value { color: var(--tag-sell-fg); }
 .stat-card.tag-unknown .stat-value { color: var(--tag-unknown-fg); }
 
@@ -540,6 +565,11 @@ a:hover {
 .tag-pill.Quest { background: var(--tag-quest-bg); color: var(--tag-quest-fg); border-color: var(--tag-quest-bd); }
 .tag-pill.Effect { background: var(--tag-effect-bg); color: var(--tag-effect-fg); border-color: var(--tag-effect-bd); }
 .tag-pill.Reagents { background: var(--tag-reagents-bg); color: var(--tag-reagents-fg); border-color: var(--tag-reagents-bd); }
+.tag-pill.Key { background: var(--tag-key-bg); color: var(--tag-key-fg); border-color: var(--tag-key-bd); }
+.tag-pill.Container { background: var(--tag-container-bg); color: var(--tag-container-fg); border-color: var(--tag-container-bd); }
+.tag-pill.Food-Drink { background: var(--tag-food-bg); color: var(--tag-food-fg); border-color: var(--tag-food-bd); }
+.tag-pill.Void-Fragment { background: var(--tag-void-bg); color: var(--tag-void-fg); border-color: var(--tag-void-bd); }
+.tag-pill.Mote { background: var(--tag-mote-bg); color: var(--tag-mote-fg); border-color: var(--tag-mote-bd); }
 .tag-pill.Sell { background: var(--tag-sell-bg); color: var(--tag-sell-fg); border-color: var(--tag-sell-bd); }
 .tag-pill.Unknown { background: var(--tag-unknown-bg); color: var(--tag-unknown-fg); border-color: var(--tag-unknown-bd); }
 .tag-pill.Pending { background: rgba(255,255,255,0.06); color: var(--text-muted); border-color: var(--border); }

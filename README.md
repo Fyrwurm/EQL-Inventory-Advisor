@@ -15,7 +15,12 @@ Every non-empty item is evaluated (with `+N` upgrade suffixes stripped so `+N` i
 | **Quest** | `eqlwiki.com` `Related quests` section (live MediaWiki API, cached in IndexedDB) |
 | **Effect** | `eqlwiki.com` `focus_effect`, Worn effects, Clicky effects, and effect categories |
 | **Reagents** | `eqlwiki.com` & `p99.funcamp.net` spell reagent notes (e.g., `"Used as a reagent for ..."`, `"Reagent for ..."`) |
-| **Sell** | Found on `eqlwiki.com` with none of the above tags |
+| **Key** | `KeyRing` items, `Keys` wiki category, or item names containing `Key` / `Keyring` |
+| **Container** | Equipped/bank bag containers, `Containers` wiki category, or `Capacity:` stat block |
+| **Food/Drink** | Meals, snacks, banquets, drinks, and alcohol detected from wiki stat blocks & categories |
+| **Void Fragment** | Items matching `Void Fragment` |
+| **Mote** | Items matching `Mote` / `Motes` |
+| **Sell** | Verified item with none of the above tags |
 | **Unknown** | Not found on `eqlwiki.com`, `eqlegendstools.com`, or (in local mode) `p99.funcamp.net` — includes quick links to EQLWiki Search, P99 Wiki, Allakhazam, and Google |
 
 > **P99 Wiki fallback (`p99.funcamp.net`):** When running locally via `start-local.bat`, any item not found on `eqlwiki.com` automatically falls back to `https://www.p99.funcamp.net/` for Quests, Tradeskills, and Effects. On GitHub Pages (static-only, where CORS blocks direct fetches to `p99.funcamp.net`), direct one-click P99 Wiki links are provided on every item and Unknown row.

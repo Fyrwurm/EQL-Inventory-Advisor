@@ -40,9 +40,9 @@ try {
         $reqPath = $ctx.Request.Url.AbsolutePath.TrimStart('/')
         if ([string]::IsNullOrEmpty($reqPath)) { $reqPath = 'index.html' }
 
-        # Local API: report capabilities (used by app.js to enable p99.funcamp.net fallback)
+        # Local API: report capabilities (used by app.js to enable p99.funcamp.net & Lucy fallbacks)
         if ($reqPath -eq 'local-api/capabilities') {
-            $json = '{"p99Fallback":true}'
+            $json = '{"p99Fallback":true,"lucyFallback":true}'
             $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
             $ctx.Response.ContentType = 'application/json; charset=utf-8'
             $ctx.Response.Headers.Add('Cache-Control', 'no-cache')
@@ -72,6 +72,45 @@ try {
                 $bodyObj = @{ found = $true; url = $targetUrl; html = $r.Content }
             } catch {
                 $bodyObj = @{ found = $false; url = $targetUrl; html = '' }
+            }
+            $json = $bodyObj | ConvertTo-Json -Compress
+            $buf = [System.Text.Encoding]::UTF8.GetBytes($json)
+            $ctx.Response.ContentLength64 = $buf.Length
+            $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+            $ctx.Response.Close()
+            continue
+        }
+
+        # Local API: fetch item flags from https://lucy.allakhazam.com/item.html?id=<EQ_ITEM_ID>
+        if ($reqPath -eq 'local-api/lucy') {
+            $idParam = $ctx.Request.QueryString['id']
+            $ctx.Response.ContentType = 'application/json; charset=utf-8'
+            $ctx.Response.Headers.Add('Cache-Control', 'no-cache')
+            if ([string]::IsNullOrWhiteSpace($idParam) -or $idParam -notmatch '^\d{1,8}$') {
+                $ctx.Response.StatusCode = 400
+                $buf = [System.Text.Encoding]::UTF8.GetBytes('{"found":false,"error":"Invalid item ID"}')
+                $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+                $ctx.Response.Close()
+                continue
+            }
+            $targetUrl = "https://lucy.allakhazam.com/item.html?id=$idParam"
+            try {
+                $r = Invoke-WebRequest -Uri $targetUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'EQ-Legends-Inventory-Advisor/1.0' }
+                $html = $r.Content
+                $hasQuestFlag = [bool]($html -cmatch '\bQUEST ITEM\b')
+                $hasTradeskillFlag = [bool]($html -match 'This item can be used in tradeskills')
+                $hasFoodDrink = [bool]($html -match 'This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)')
+                $hasContainer = [bool]($html -match 'Capacity:\s*\d+')
+                $bodyObj = @{
+                    found          = $true
+                    url            = $targetUrl
+                    questFlag      = $hasQuestFlag
+                    tradeskillFlag = $hasTradeskillFlag
+                    foodDrinkFlag  = $hasFoodDrink
+                    containerFlag  = $hasContainer
+                }
+            } catch {
+                $bodyObj = @{ found = $false; url = $targetUrl }
             }
             $json = $bodyObj | ConvertTo-Json -Compress
             $buf = [System.Text.Encoding]::UTF8.GetBytes($json)

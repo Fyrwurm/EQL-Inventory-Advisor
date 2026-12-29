@@ -4,12 +4,21 @@
   const WIKI_API = 'https://eqlwiki.com/api.php';
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v3';
+  const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v4';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
 
-  const TAG_ORDER = ['Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents', 'Sell', 'Unknown', 'Pending'];
+  const TAG_ORDER = [
+    'Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents',
+    'Key', 'Container', 'Food/Drink', 'Void Fragment', 'Mote',
+    'Sell', 'Unknown', 'Pending',
+  ];
+
+  function tagCssClass(tag) {
+    return String(tag || '').replace(/[^a-zA-Z0-9]+/g, '-');
+  }
 
   const state = {
     refData: window.EQL_REFERENCE_DATA || { sky: {}, epic: {}, race: {}, tradeskill: {}, counts: {} },
@@ -30,6 +39,7 @@
     scanPaused: false,
     scanAbort: false,
     p99FallbackEnabled: false,
+    lucyFallbackEnabled: false,
   };
 
   // DOM Elements
@@ -182,6 +192,14 @@
   function parseInventoryText(text, fileName) {
     const lines = text.split(/\r?\n/);
     const rows = [];
+    // Identify bag/container parent locations (e.g. "General 1" when "General 1-Slot1" exists)
+    const bagParentLocs = new Set();
+    for (let i = 0; i < lines.length; i++) {
+      const loc = (lines[i].split('\t')[0] || '').trim();
+      const slotMatch = loc.match(/^((?:General\s*\d+|Bank\s*\d+|SharedBank\s*\d+))-Slot\d+$/i);
+      if (slotMatch) bagParentLocs.add(slotMatch[1].toLowerCase());
+    }
+
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trimEnd();
       if (!line) continue;
@@ -210,6 +228,8 @@
         slots,
         isUpgraded: /\s+\+\d+$/.test(name),
         isExaltation: /\(Exaltation\)\s*$/i.test(name),
+        isBagParent: bagParentLocs.has(location.toLowerCase()),
+        isDepotItem: /^Personal-Depot/i.test(location),
       });
     }
 
@@ -271,9 +291,10 @@
 
     const tsGuideHits = ref.tradeskill?.[row.key] || [];
     const wikiTsHits = wiki?.tradeskills || [];
-    if (tsGuideHits.length || wikiTsHits.length) {
+    const depotHits = row.isDepotItem ? ['Personal Tradeskill Depot'] : [];
+    if (tsGuideHits.length || wikiTsHits.length || depotHits.length) {
       tags.push('Tradeskill');
-      const combined = [...new Set([...tsGuideHits, ...wikiTsHits])];
+      const combined = [...new Set([...tsGuideHits, ...wikiTsHits, ...depotHits])];
       details.push(`Tradeskill: ${combined.slice(0, 3).join(', ')}${combined.length > 3 ? ` (+${combined.length - 3})` : ''}`);
     }
 
@@ -296,6 +317,35 @@
       tags.push('Reagents');
       const srcLabel = wiki?.source === 'p99' ? ' (P99)' : '';
       details.push(`Reagent${srcLabel}: ${wikiReagents.slice(0, 2).join('; ')}`);
+    }
+
+    // Category tags: Key, Container, Food/Drink, Void Fragment, Mote
+    const isKey = row.bucket === 'KeyRing' || /\b(?:Key|Keyring)\b/i.test(row.baseName) || Boolean(wiki?.isKey);
+    if (isKey) {
+      tags.push('Key');
+      details.push(row.bucket === 'KeyRing' ? 'KeyRing item' : 'Key');
+    }
+
+    const isContainer = row.isBagParent || Boolean(wiki?.isContainer);
+    if (isContainer) {
+      tags.push('Container');
+      details.push(row.isBagParent ? 'Equipped/Bank Bag Container' : 'Container');
+    }
+
+    const isFoodDrink = Boolean(wiki?.isFoodDrink);
+    if (isFoodDrink) {
+      tags.push('Food/Drink');
+      details.push(wiki?.foodDrinkNote || 'Food / Drink');
+    }
+
+    if (/\bVoid Fragment\b/i.test(row.baseName)) {
+      tags.push('Void Fragment');
+      details.push('Void Fragment');
+    }
+
+    if (/\bMotes?\b/i.test(row.baseName)) {
+      tags.push('Mote');
+      details.push('Mote');
     }
 
     if (tags.length === 0) {
@@ -397,6 +447,24 @@
       }
     }
 
+    // Check statsblock for QUEST ITEM / Quest / TRADESKILL / Container / Food & Drink flags
+    const statsMatch = wikitext.match(/\|\s*statsblock\s*=\s*([\s\S]*?)(?:\n\s*\||\}\})/);
+    const statsText = statsMatch ? statsMatch[1] : '';
+    const statsLines = statsText.split(/<br\s*\/?>|\r?\n/i).map(s => s.replace(/<[^>]+>/g, '').trim()).filter(Boolean);
+
+    if (statsLines.some(l => /\bQUEST ITEM\b/i.test(l) || /^Quest$/i.test(l) || /^Quest\s*,/i.test(l) || /,\s*Quest$/i.test(l))) {
+      if (!quests.includes('Quest Item flag')) quests.push('Quest Item flag');
+    }
+    if (statsLines.some(l => /\bTRADESKILL\b/i.test(l) || /used in tradeskills/i.test(l))) {
+      if (!tradeskills.includes('Tradeskill Item flag')) tradeskills.push('Tradeskill Item flag');
+    }
+
+    const isKey = categories.some(c => /^Keys$/i.test(c));
+    const isContainer = categories.some(c => /Containers?$/i.test(c)) || /Capacity:\s*\d+/i.test(statsText);
+    const foodLine = statsLines.find(l => /This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)/i.test(l));
+    const isFoodDrink = Boolean(foodLine) || categories.some(c => /^(?:Food|Drink|Alcohol)$/i.test(c));
+    const foodDrinkNote = foodLine || (categories.find(c => /^(?:Food|Drink|Alcohol)$/i.test(c)) || '');
+
     // Extract Focus, Worn, and Clicky effects
     const effects = [];
 
@@ -457,6 +525,10 @@
       tradeskills,
       effects,
       reagents,
+      isKey,
+      isContainer,
+      isFoodDrink,
+      foodDrinkNote,
     };
   }
 
@@ -517,9 +589,12 @@
       }
     }
 
-    // Extract Effect & Reagent lines from the item content text
+    // Extract Effect, Reagent, Quest/Tradeskill/Container/Food flags from P99 page text
     const effects = [];
     const reagents = [];
+    let p99IsContainer = p99Categories.some(c => /Containers?$/i.test(c));
+    let p99IsKey = p99Categories.some(c => /^Keys$/i.test(c));
+    let p99FoodNote = p99Categories.find(c => /^(?:Food|Drink|Alcohol)$/i.test(c)) || '';
     const contentEl = doc.getElementById('mw-content-text') || doc.body;
     const textLines = (contentEl.innerText || contentEl.textContent || '').split(/\r?\n/);
     for (const rawLine of textLines) {
@@ -531,6 +606,16 @@
       }
       if (/\breagent\s+for\b/i.test(line) && line.length <= 220 && !reagents.includes(line)) {
         reagents.push(line);
+      }
+      if (/\bQUEST ITEM\b/.test(line) || /^Quest$/i.test(line)) {
+        if (!quests.includes('Quest Item flag')) quests.push('Quest Item flag');
+      }
+      if (/used in tradeskills/i.test(line)) {
+        if (!tradeskills.includes('Tradeskill Item flag')) tradeskills.push('Tradeskill Item flag');
+      }
+      if (/Capacity:\s*\d+/i.test(line)) p99IsContainer = true;
+      if (!p99FoodNote && /This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)/i.test(line)) {
+        p99FoodNote = line;
       }
     }
     if (effects.length === 0) {
@@ -558,7 +643,22 @@
       tradeskills,
       effects,
       reagents,
+      isKey: p99IsKey,
+      isContainer: p99IsContainer,
+      isFoodDrink: Boolean(p99FoodNote),
+      foodDrinkNote: p99FoodNote,
     };
+  }
+
+  async function fetchLucyFlags(itemId) {
+    if (!itemId || !state.lucyFallbackEnabled) return null;
+    try {
+      const resp = await fetch(`/local-api/lucy?id=${encodeURIComponent(itemId)}`);
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch (_) {
+      return null;
+    }
   }
 
   function hasStaticRefHit(key) {
@@ -572,36 +672,56 @@
   }
 
   function needsP99CrossRef(key, rec) {
-    if (!state.p99FallbackEnabled || !rec || rec.p99Checked) return false;
+    if ((!state.p99FallbackEnabled && !state.lucyFallbackEnabled) || !rec || rec.p99Checked) return false;
     // Cross-reference if not found on eqlwiki OR if it would currently be marked "Sell" (no hits anywhere)
     if (!rec.found) return true;
-    const hasWikiHit = Boolean(rec.quests?.length || rec.tradeskills?.length || rec.effects?.length || rec.reagents?.length);
+    const hasWikiHit = Boolean(
+      rec.quests?.length || rec.tradeskills?.length || rec.effects?.length || rec.reagents?.length ||
+      rec.isKey || rec.isContainer || rec.isFoodDrink
+    );
     return !hasWikiHit && !hasStaticRefHit(key);
   }
 
-  function mergeWithP99(existing, p99) {
-    if (!existing || !existing.found) {
-      return { ...p99, p99Checked: true, fetchedAt: Date.now() };
+  function mergeWithP99(existing, p99, lucy) {
+    const base = existing && existing.found ? existing : (p99 || { found: false, quests: [], tradeskills: [], effects: [], reagents: [] });
+    const quests = [...new Set([...(existing?.quests || []), ...(p99?.quests || [])])];
+    const tradeskills = [...new Set([...(existing?.tradeskills || []), ...(p99?.tradeskills || [])])];
+    const effects = [...new Set([...(existing?.effects || []), ...(p99?.effects || [])])];
+    const reagents = [...new Set([...(existing?.reagents || []), ...(p99?.reagents || [])])];
+    let isKey = Boolean(existing?.isKey || p99?.isKey);
+    let isContainer = Boolean(existing?.isContainer || p99?.isContainer);
+    let isFoodDrink = Boolean(existing?.isFoodDrink || p99?.isFoodDrink);
+    const foodDrinkNote = existing?.foodDrinkNote || p99?.foodDrinkNote || '';
+
+    if (lucy?.found) {
+      if (lucy.questFlag && !quests.includes('Quest Item (Lucy)')) quests.push('Quest Item (Lucy)');
+      if (lucy.tradeskillFlag && !tradeskills.includes('Used in Tradeskills (Lucy)')) tradeskills.push('Used in Tradeskills (Lucy)');
+      if (lucy.containerFlag) isContainer = true;
+      if (lucy.foodDrinkFlag) isFoodDrink = true;
     }
-    const quests = [...new Set([...(existing.quests || []), ...(p99.quests || [])])];
-    const tradeskills = [...new Set([...(existing.tradeskills || []), ...(p99.tradeskills || [])])];
-    const effects = [...new Set([...(existing.effects || []), ...(p99.effects || [])])];
-    const reagents = [...new Set([...(existing.reagents || []), ...(p99.reagents || [])])];
+
     const p99Added =
-      quests.length > (existing.quests?.length || 0) ||
-      tradeskills.length > (existing.tradeskills?.length || 0) ||
-      effects.length > (existing.effects?.length || 0) ||
-      reagents.length > (existing.reagents?.length || 0);
+      quests.length > (existing?.quests?.length || 0) ||
+      tradeskills.length > (existing?.tradeskills?.length || 0) ||
+      effects.length > (existing?.effects?.length || 0) ||
+      reagents.length > (existing?.reagents?.length || 0) ||
+      (isContainer && !existing?.isContainer) ||
+      (isFoodDrink && !existing?.isFoodDrink);
+
     return {
-      ...existing,
-      found: true,
-      source: p99Added ? 'eqlwiki+p99' : (existing.source || 'eqlwiki'),
+      ...base,
+      found: Boolean(existing?.found || p99?.found || lucy?.found),
+      source: p99Added ? (existing?.found ? 'eqlwiki+p99' : 'p99') : (existing?.source || base.source || 'eqlwiki'),
       p99Checked: true,
       p99Added,
       quests,
       tradeskills,
       effects,
       reagents,
+      isKey,
+      isContainer,
+      isFoodDrink,
+      foodDrinkNote,
       fetchedAt: Date.now(),
     };
   }
@@ -612,7 +732,13 @@
       await new Promise(r => setTimeout(r, 250));
     }
 
-    // Collect unique uncached items AND previously cached Unknown/Sell items needing P99 cross-reference
+    // Map normalized key -> first seen EQ item ID (for Lucy fallback)
+    const idByKey = new Map();
+    for (const row of state.rawRows) {
+      if (row.id > 0 && !idByKey.has(row.key)) idByKey.set(row.key, row.id);
+    }
+
+    // Collect unique uncached items AND previously cached Unknown/Sell items needing P99/Lucy cross-reference
     const uniqueMap = new Map();
     const p99Queue = [];
     const p99QueuedKeys = new Set();
@@ -620,7 +746,7 @@
     function enqueueP99(key, itemName) {
       if (!p99QueuedKeys.has(key)) {
         p99QueuedKeys.add(key);
-        p99Queue.push({ key, itemName });
+        p99Queue.push({ key, itemName, itemId: idByKey.get(key) || 0 });
       }
     }
 
@@ -761,8 +887,8 @@
 
       await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-      // Phase 3: Local P99 Wiki cross-reference for Unknown items AND Sell candidates (items with no eqlwiki hits)
-      if (state.p99FallbackEnabled && p99Queue.length > 0 && !state.scanAbort) {
+      // Phase 3: Local P99 Wiki + Lucy cross-reference for Unknown items AND Sell candidates
+      if ((state.p99FallbackEnabled || state.lucyFallbackEnabled) && p99Queue.length > 0 && !state.scanAbort) {
         let p99Cursor = 0;
         async function p99Worker() {
           while (p99Cursor < p99Queue.length && !state.scanAbort) {
@@ -772,15 +898,18 @@
             const job = p99Queue[p99Cursor++];
             if (!job) break;
             try {
-              const p99Data = await fetchP99PageDetails(job.itemName);
+              const p99Data = state.p99FallbackEnabled ? await fetchP99PageDetails(job.itemName) : null;
               const existing = state.wikiCache.get(job.key);
-              const merged = mergeWithP99(existing, p99Data);
+              const preMerged = mergeWithP99(existing, p99Data, null);
+              const stillEmpty = !preMerged.quests?.length && !preMerged.tradeskills?.length && !preMerged.effects?.length && !preMerged.reagents?.length && !preMerged.isContainer && !preMerged.isFoodDrink;
+              const lucyData = (stillEmpty && state.lucyFallbackEnabled && job.itemId) ? await fetchLucyFlags(job.itemId) : null;
+              const merged = mergeWithP99(existing, p99Data, lucyData);
               await saveCacheRecord({ key: job.key, ...merged });
             } catch (err) {
-              console.warn(`P99 cross-reference failed for ${job.itemName}:`, err);
+              console.warn(`P99/Lucy cross-reference failed for ${job.itemName}:`, err);
             }
             completed++;
-            updateProgress(`Cross-referencing p99.funcamp.net: ${completed} / ${total} checks`);
+            updateProgress(`Cross-referencing P99 & Lucy: ${completed} / ${total} checks`);
             updateMetaPills();
             renderAll();
             await new Promise(r => setTimeout(r, 150));
@@ -839,7 +968,10 @@
     const evaluated = state.rawRows.map(evaluateRow);
 
     // Update summary counts across ALL rows (before tag filter)
-    const counts = { total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0, Sell: 0, Unknown: 0 };
+    const counts = {
+      total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0,
+      Key: 0, Container: 0, 'Food/Drink': 0, 'Void Fragment': 0, Mote: 0, Sell: 0, Unknown: 0,
+    };
     for (const r of evaluated) {
       for (const t of r.tags) {
         if (counts[t] !== undefined) counts[t]++;
@@ -853,6 +985,11 @@
     document.getElementById('statQuest').textContent = counts.Quest;
     document.getElementById('statEffect').textContent = counts.Effect;
     document.getElementById('statReagents').textContent = counts.Reagents;
+    document.getElementById('statKey').textContent = counts.Key;
+    document.getElementById('statContainer').textContent = counts.Container;
+    document.getElementById('statFoodDrink').textContent = counts['Food/Drink'];
+    document.getElementById('statVoidFragment').textContent = counts['Void Fragment'];
+    document.getElementById('statMote').textContent = counts.Mote;
     document.getElementById('statSell').textContent = counts.Sell;
     document.getElementById('statUnknown').textContent = counts.Unknown;
 
@@ -903,24 +1040,27 @@
       normBadges.push('<span class="norm-note" title="Cross-referenced via p99.funcamp.net">P99</span>');
     }
 
-    const tagsHtml = r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t === 'Pending' ? 'Scanning…' : t)}</span>`).join('');
+    const tagsHtml = r.tags.map(t => `<span class="tag-pill ${escapeHtml(tagCssClass(t))}">${escapeHtml(t === 'Pending' ? 'Scanning…' : t)}</span>`).join('');
 
     let detailsHtml = '';
     if (r.details.length) {
       detailsHtml = escapeHtml(r.details.join(' · '));
     } else if (r.tags.includes('Sell')) {
       const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
+      const lucyUrl = LUCY_BASE + encodeURIComponent(r.id);
       const via = r.wiki?.p99Checked
-        ? ' (cross-referenced on EQLWiki + P99)'
-        : ` — <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Check P99 Wiki</a>`;
-      detailsHtml = `No Epic, Sky, Race, Tradeskill, Quest, Effect, or Reagent found${via}`;
+        ? ' (cross-referenced on EQLWiki + P99 + Lucy)'
+        : ` — <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">P99</a> · <a href="${lucyUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Lucy</a>`;
+      detailsHtml = `No keep tags found${via}`;
     } else if (r.tags.includes('Unknown')) {
       const qEnc = encodeURIComponent(r.baseName);
       const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
+      const lucyUrl = LUCY_BASE + encodeURIComponent(r.id);
       detailsHtml = `Not found on eqlwiki or eqlegendstools.
         <div class="quick-links">
           <a href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">EQLWiki Search</a>
           <a href="${p99Url}" target="_blank" rel="noopener" onclick="event.stopPropagation()">P99 Wiki</a>
+          <a href="${lucyUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Lucy (ID)</a>
           <a href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Allakhazam</a>
           <a href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Google</a>
         </div>`;
@@ -1015,7 +1155,7 @@
     const sections = [];
     sections.push(`<div class="dlg-section">
       <h3>Assigned Tags</h3>
-      <div class="tags-cell">${r.tags.map(t => `<span class="tag-pill ${escapeHtml(t)}">${escapeHtml(t)}</span>`).join('')}</div>
+      <div class="tags-cell">${r.tags.map(t => `<span class="tag-pill ${escapeHtml(tagCssClass(t))}">${escapeHtml(t)}</span>`).join('')}</div>
     </div>`);
 
     if (r.epicHits.length) {
@@ -1045,11 +1185,13 @@
     const slug = encodeURIComponent((r.wiki?.canonicalTitle || r.baseName).replace(/ /g, '_'));
     const wikiUrl = WIKI_BASE + slug;
     const p99Url = P99_BASE + encodeURIComponent(r.baseName.replace(/ /g, '_'));
+    const lucyUrl = LUCY_BASE + encodeURIComponent(r.id);
     sections.push(`<div class="dlg-section">
       <h3>External Links</h3>
       <div class="dlg-links">
         <a class="btn btn-secondary btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">Open on EQLWiki</a>
         <a class="btn btn-secondary btn-sm" href="${p99Url}" target="_blank" rel="noopener">Open on P99 Wiki</a>
+        <a class="btn btn-secondary btn-sm" href="${lucyUrl}" target="_blank" rel="noopener">Lucy (ID ${r.id})</a>
         <a class="btn btn-secondary btn-sm" href="${WIKI_BASE}index.php?search=${qEnc}" target="_blank" rel="noopener">Search EQLWiki</a>
         <a class="btn btn-secondary btn-sm" href="https://everquest.allakhazam.com/search.html?q=${qEnc}" target="_blank" rel="noopener">Allakhazam</a>
         <a class="btn btn-secondary btn-sm" href="https://www.google.com/search?q=EverQuest+${qEnc}" target="_blank" rel="noopener">Google</a>
@@ -1241,15 +1383,17 @@
     if (!window.showOpenFilePicker) {
       el.linkFileBtn.title = 'One-click file linking requires Chrome/Edge on localhost or HTTPS';
     }
-    // Detect if running via start-local.ps1 (enables automatic p99.funcamp.net fallback)
+    // Detect if running via start-local.ps1 (enables automatic p99.funcamp.net & Lucy fallbacks)
     try {
       const capResp = await fetch('/local-api/capabilities', { cache: 'no-store' });
       if (capResp.ok) {
         const caps = await capResp.json();
         state.p99FallbackEnabled = Boolean(caps?.p99Fallback);
+        state.lucyFallbackEnabled = Boolean(caps?.lucyFallback);
       }
     } catch (_) {
       state.p99FallbackEnabled = false;
+      state.lucyFallbackEnabled = false;
     }
 
     updateMetaPills();
