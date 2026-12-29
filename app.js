@@ -5,7 +5,7 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v7';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v8';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
@@ -562,9 +562,13 @@
       if (!tradeskills.includes('Tradeskill Item flag')) tradeskills.push('Tradeskill Item flag');
     }
 
+    const plainLines = (doc.body?.textContent || '').split(/\r?\n/);
     const isKey = categories.some(c => /^Keys$/i.test(c));
     const isContainer = categories.some(c => /Containers?$/i.test(c)) || /Capacity:\s*\d+/i.test(statsText);
-    const foodLine = statsLines.find(l => /This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)/i.test(l));
+    const foodRegex = /This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous|hearty|filling)/i;
+    const foodLine =
+      statsLines.find(l => foodRegex.test(l)) ||
+      plainLines.map(l => l.replace(/\s+/g, ' ').trim()).find(l => foodRegex.test(l) && l.length <= 160);
     const isFoodDrink = Boolean(foodLine) || categories.some(c => /^(?:Food|Drink|Alcohol)$/i.test(c));
     const foodDrinkNote = foodLine || (categories.find(c => /^(?:Food|Drink|Alcohol)$/i.test(c)) || '');
 
@@ -617,7 +621,6 @@
 
     // 4) Spell Reagents (e.g. "Used as a reagent for Enduring Breath", "Reagent for Symbol spells", "reagent for the spell Levitate")
     const reagents = [];
-    const plainLines = (doc.body?.textContent || '').split(/\r?\n/);
     for (const rawLine of plainLines) {
       const line = rawLine.replace(/\s+/g, ' ').trim();
       if (/\breagent\s+for\b/i.test(line) && line.length <= 220 && !reagents.includes(line)) {
