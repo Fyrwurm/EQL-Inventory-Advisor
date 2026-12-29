@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Zero-dependency local static HTTP server for EQL Inventory Cleaner.
+    Zero-dependency local static HTTP server for EQ Legends Inventory Advisor.
     Serving on http://localhost:8765 enables Chrome/Edge one-click File System Access linking.
 #>
 param(
@@ -27,7 +27,7 @@ $listener = [System.Net.HttpListener]::new()
 $listener.Prefixes.Add($prefix)
 $listener.Start()
 
-Write-Host "EQL Inventory Cleaner running at $prefix"
+Write-Host "EQ Legends Inventory Advisor running at $prefix"
 Write-Host "Press Ctrl+C to stop."
 
 if (-not $NoBrowser) {
@@ -68,7 +68,7 @@ try {
             $encodedSlug = [System.Uri]::EscapeDataString($slug) -replace '%2F', '/'
             $targetUrl = "https://www.p99.funcamp.net/$encodedSlug"
             try {
-                $r = Invoke-WebRequest -Uri $targetUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'EQL-Inventory-Cleaner/1.0' }
+                $r = Invoke-WebRequest -Uri $targetUrl -UseBasicParsing -TimeoutSec 15 -Headers @{ 'User-Agent' = 'EQ-Legends-Inventory-Advisor/1.0' }
                 $bodyObj = @{ found = $true; url = $targetUrl; html = $r.Content }
             } catch {
                 $bodyObj = @{ found = $false; url = $targetUrl; html = '' }

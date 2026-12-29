@@ -1,4 +1,4 @@
-# EQL Inventory Cleaner
+# EQ Legends Inventory Advisor
 
 A zero-server static web app for evaluating EverQuest Legends `/outputfile inventory` dumps (`*_rivervale-Inventory.txt`) across all classes.
 

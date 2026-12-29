@@ -13,7 +13,7 @@ if (-not (Test-Path $dataDir)) {
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 }
 
-$headers = @{ 'User-Agent' = 'EQL-Inventory-Cleaner/1.0 (+https://eqlwiki.com)' }
+$headers = @{ 'User-Agent' = 'EQ-Legends-Inventory-Advisor/1.0 (+https://eqlwiki.com)' }
 
 function Normalize-ItemKey {
     param([string]$Name)

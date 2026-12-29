@@ -1082,7 +1082,7 @@
     const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${state.charName || 'inventory'}-cleaned-${state.filterTag.toLowerCase()}.csv`;
+    a.download = `${state.charName || 'inventory'}-advisor-${state.filterTag.toLowerCase()}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
