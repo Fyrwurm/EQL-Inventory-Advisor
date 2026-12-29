@@ -5,14 +5,14 @@
   const WIKI_BASE = 'https://eqlwiki.com/';
   const P99_BASE = 'https://www.p99.funcamp.net/';
   const LUCY_BASE = 'https://lucy.allakhazam.com/item.html?id=';
-  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v4';
+  const CACHE_DB_NAME = 'eql_inventory_cleaner_cache_v5';
   const CACHE_STORE = 'wiki_items';
   const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
   const STORAGE_LAST_INV = 'eql_last_inventory_v1';
 
   const TAG_ORDER = [
-    'Epic', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents',
-    'Key', 'Container', 'Food/Drink', 'Void Fragment', 'Mote',
+    'Epic', 'Possible BIS', 'Sky', 'Race', 'Tradeskill', 'Quest', 'Effect', 'Reagents',
+    'Key', 'Container', 'Food/Drink', 'Void Fragment', 'Mote', 'Weapon', 'Equipment',
     'Sell', 'Unknown', 'Pending',
   ];
 
@@ -418,6 +418,21 @@
       details.push('Mote');
     }
 
+    // Separate Weapons (has Ratio = DMG / Delay) from other Equipment; flag Possible BIS if Ratio > 0.8
+    const hasRatio = Boolean(wiki?.weaponRatio && wiki.weaponRatio > 0);
+    if (hasRatio) {
+      const ratioStr = wiki.weaponRatio.toFixed(3);
+      if (wiki.weaponRatio > 0.8) {
+        tags.push('Possible BIS');
+        details.push(`Possible BIS (Ratio ${ratioStr} > 0.8)`);
+      }
+      tags.push('Weapon');
+      details.push(`Weapon: DMG ${wiki.weaponDmg} / Delay ${wiki.weaponDelay} (Ratio ${ratioStr})`);
+    } else if (!isContainer && (wiki?.isEquipment || row.bucket === 'Equipment' || row.bucket === 'Equipped')) {
+      tags.push('Equipment');
+      details.push('Equipment');
+    }
+
     if (tags.length === 0) {
       if (!wiki) {
         tags.push('Pending');
@@ -535,6 +550,15 @@
     const isFoodDrink = Boolean(foodLine) || categories.some(c => /^(?:Food|Drink|Alcohol)$/i.test(c));
     const foodDrinkNote = foodLine || (categories.find(c => /^(?:Food|Drink|Alcohol)$/i.test(c)) || '');
 
+    // Weapon DMG / Atk Delay -> Ratio, and non-weapon Equipment detection
+    const dmgMatch = statsText.match(/\bDMG:\s*(\d+)/i);
+    const delayMatch = statsText.match(/Atk\s*Delay:\s*(\d+)/i);
+    const weaponDmg = dmgMatch ? Number.parseInt(dmgMatch[1], 10) : 0;
+    const weaponDelay = delayMatch ? Number.parseInt(delayMatch[1], 10) : 0;
+    const weaponRatio = (weaponDmg > 0 && weaponDelay > 0) ? (weaponDmg / weaponDelay) : 0;
+    const hasEquipSlot = /\bSlot:\s*[A-Z]/i.test(statsText) && !/\bSlot:\s*AMMO\b/i.test(statsText);
+    const isEquipment = weaponRatio === 0 && !isContainer && (hasEquipSlot || categories.some(c => /Equipment$/i.test(c)));
+
     // Extract Focus, Worn, and Clicky effects
     const effects = [];
 
@@ -599,6 +623,10 @@
       isContainer,
       isFoodDrink,
       foodDrinkNote,
+      weaponDmg,
+      weaponDelay,
+      weaponRatio,
+      isEquipment,
     };
   }
 
@@ -665,6 +693,9 @@
     let p99IsContainer = p99Categories.some(c => /Containers?$/i.test(c));
     let p99IsKey = p99Categories.some(c => /^Keys$/i.test(c));
     let p99FoodNote = p99Categories.find(c => /^(?:Food|Drink|Alcohol)$/i.test(c)) || '';
+    let p99Dmg = 0;
+    let p99Delay = 0;
+    let p99HasEquipSlot = false;
     const contentEl = doc.getElementById('mw-content-text') || doc.body;
     const textLines = (contentEl.innerText || contentEl.textContent || '').split(/\r?\n/);
     for (const rawLine of textLines) {
@@ -687,7 +718,18 @@
       if (!p99FoodNote && /This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)/i.test(line)) {
         p99FoodNote = line;
       }
+      if (!p99Dmg) {
+        const dm = line.match(/\bDMG:\s*(\d+)/i);
+        if (dm) p99Dmg = Number.parseInt(dm[1], 10);
+      }
+      if (!p99Delay) {
+        const dlm = line.match(/Atk\s*Delay:\s*(\d+)/i);
+        if (dlm) p99Delay = Number.parseInt(dlm[1], 10);
+      }
+      if (/\bSlot:\s*[A-Z]/i.test(line) && !/\bSlot:\s*AMMO\b/i.test(line)) p99HasEquipSlot = true;
     }
+    const p99Ratio = (p99Dmg > 0 && p99Delay > 0) ? (p99Dmg / p99Delay) : 0;
+    const p99IsEquipment = p99Ratio === 0 && !p99IsContainer && (p99HasEquipSlot || p99Categories.some(c => /Equipment$/i.test(c)));
     if (effects.length === 0) {
       for (const cat of p99Categories) {
         if (/Worn Effects|Clickies|Focus Effect/i.test(cat) && !effects.includes(cat)) {
@@ -717,6 +759,10 @@
       isContainer: p99IsContainer,
       isFoodDrink: Boolean(p99FoodNote),
       foodDrinkNote: p99FoodNote,
+      weaponDmg: p99Dmg,
+      weaponDelay: p99Delay,
+      weaponRatio: p99Ratio,
+      isEquipment: p99IsEquipment,
     };
   }
 
@@ -747,7 +793,7 @@
     if (!rec.found) return true;
     const hasWikiHit = Boolean(
       rec.quests?.length || rec.tradeskills?.length || rec.effects?.length || rec.reagents?.length ||
-      rec.isKey || rec.isContainer || rec.isFoodDrink
+      rec.isKey || rec.isContainer || rec.isFoodDrink || (rec.weaponRatio && rec.weaponRatio > 0) || rec.isEquipment
     );
     return !hasWikiHit && !hasStaticRefHit(key);
   }
@@ -762,13 +808,22 @@
     let isContainer = Boolean(existing?.isContainer || p99?.isContainer);
     let isFoodDrink = Boolean(existing?.isFoodDrink || p99?.isFoodDrink);
     const foodDrinkNote = existing?.foodDrinkNote || p99?.foodDrinkNote || '';
+    let weaponDmg = existing?.weaponDmg || p99?.weaponDmg || 0;
+    let weaponDelay = existing?.weaponDelay || p99?.weaponDelay || 0;
+    let isEquipment = Boolean(existing?.isEquipment || p99?.isEquipment);
 
     if (lucy?.found) {
       if (lucy.questFlag && !quests.includes('Quest Item (Lucy)')) quests.push('Quest Item (Lucy)');
       if (lucy.tradeskillFlag && !tradeskills.includes('Used in Tradeskills (Lucy)')) tradeskills.push('Used in Tradeskills (Lucy)');
       if (lucy.containerFlag) isContainer = true;
       if (lucy.foodDrinkFlag) isFoodDrink = true;
+      if (!weaponDmg && lucy.weaponDmg) weaponDmg = lucy.weaponDmg;
+      if (!weaponDelay && lucy.weaponDelay) weaponDelay = lucy.weaponDelay;
+      if (lucy.hasEquipSlot) isEquipment = true;
     }
+
+    const weaponRatio = (weaponDmg > 0 && weaponDelay > 0) ? (weaponDmg / weaponDelay) : (existing?.weaponRatio || p99?.weaponRatio || 0);
+    if (weaponRatio > 0 || isContainer) isEquipment = false;
 
     const p99Added =
       quests.length > (existing?.quests?.length || 0) ||
@@ -776,7 +831,9 @@
       effects.length > (existing?.effects?.length || 0) ||
       reagents.length > (existing?.reagents?.length || 0) ||
       (isContainer && !existing?.isContainer) ||
-      (isFoodDrink && !existing?.isFoodDrink);
+      (isFoodDrink && !existing?.isFoodDrink) ||
+      (weaponRatio > 0 && !(existing?.weaponRatio > 0)) ||
+      (isEquipment && !existing?.isEquipment);
 
     return {
       ...base,
@@ -792,6 +849,10 @@
       isContainer,
       isFoodDrink,
       foodDrinkNote,
+      weaponDmg,
+      weaponDelay,
+      weaponRatio,
+      isEquipment,
       fetchedAt: Date.now(),
     };
   }
@@ -1039,8 +1100,8 @@
 
     // Update summary counts across ALL rows (before tag filter)
     const counts = {
-      total: evaluated.length, Epic: 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0,
-      Key: 0, Container: 0, 'Food/Drink': 0, 'Void Fragment': 0, Mote: 0, Sell: 0, Unknown: 0,
+      total: evaluated.length, Epic: 0, 'Possible BIS': 0, Sky: 0, Race: 0, Tradeskill: 0, Quest: 0, Effect: 0, Reagents: 0,
+      Key: 0, Container: 0, 'Food/Drink': 0, 'Void Fragment': 0, Mote: 0, Weapon: 0, Equipment: 0, Sell: 0, Unknown: 0,
     };
     for (const r of evaluated) {
       for (const t of r.tags) {
@@ -1049,6 +1110,7 @@
     }
     document.getElementById('statTotal').textContent = counts.total;
     document.getElementById('statEpic').textContent = counts.Epic;
+    document.getElementById('statPossibleBis').textContent = counts['Possible BIS'];
     document.getElementById('statSky').textContent = counts.Sky;
     document.getElementById('statRace').textContent = counts.Race;
     document.getElementById('statTradeskill').textContent = counts.Tradeskill;
@@ -1060,6 +1122,8 @@
     document.getElementById('statFoodDrink').textContent = counts['Food/Drink'];
     document.getElementById('statVoidFragment').textContent = counts['Void Fragment'];
     document.getElementById('statMote').textContent = counts.Mote;
+    document.getElementById('statWeapon').textContent = counts.Weapon;
+    document.getElementById('statEquipment').textContent = counts.Equipment;
     document.getElementById('statSell').textContent = counts.Sell;
     document.getElementById('statUnknown').textContent = counts.Unknown;
 
@@ -1225,6 +1289,10 @@
       <div class="tags-cell">${r.tags.map(t => `<span class="tag-pill ${escapeHtml(tagCssClass(t))}">${escapeHtml(t)}</span>`).join('')}</div>
     </div>`);
 
+    if (r.wiki?.weaponRatio > 0) {
+      const ratioStr = r.wiki.weaponRatio.toFixed(3);
+      sections.push(`<div class="dlg-section"><h3>Weapon Stats</h3><ul><li>DMG: ${r.wiki.weaponDmg} · Atk Delay: ${r.wiki.weaponDelay} · Ratio: <strong>${ratioStr}</strong>${r.wiki.weaponRatio > 0.8 ? ' (Possible BIS &gt; 0.8)' : ''}</li></ul></div>`);
+    }
     if (r.epicHits.length) {
       sections.push(`<div class="dlg-section"><h3>Epic Quests (eqlegendstools.com)</h3><ul>${r.epicHits.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`);
     }

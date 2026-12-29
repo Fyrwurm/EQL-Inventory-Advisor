@@ -59,6 +59,18 @@
   --tag-mote-fg: #67e8f9;
   --tag-mote-bd: rgba(34, 211, 238, 0.55);
 
+  --tag-bis-bg: rgba(245, 158, 11, 0.26);
+  --tag-bis-fg: #fde047;
+  --tag-bis-bd: rgba(250, 204, 21, 0.72);
+
+  --tag-weapon-bg: rgba(249, 115, 22, 0.2);
+  --tag-weapon-fg: #fdba74;
+  --tag-weapon-bd: rgba(249, 115, 22, 0.55);
+
+  --tag-equipment-bg: rgba(129, 140, 248, 0.2);
+  --tag-equipment-fg: #c7d2fe;
+  --tag-equipment-bd: rgba(129, 140, 248, 0.52);
+
   --tag-sell-bg: rgba(248, 113, 113, 0.18);
   --tag-sell-fg: #fca5a5;
   --tag-sell-bd: rgba(248, 113, 113, 0.5);
@@ -393,6 +405,9 @@ a:hover {
 .stat-card.tag-food .stat-value { color: var(--tag-food-fg); }
 .stat-card.tag-void .stat-value { color: var(--tag-void-fg); }
 .stat-card.tag-mote .stat-value { color: var(--tag-mote-fg); }
+.stat-card.tag-bis .stat-value { color: var(--tag-bis-fg); }
+.stat-card.tag-weapon .stat-value { color: var(--tag-weapon-fg); }
+.stat-card.tag-equipment .stat-value { color: var(--tag-equipment-fg); }
 .stat-card.tag-sell .stat-value { color: var(--tag-sell-fg); }
 .stat-card.tag-unknown .stat-value { color: var(--tag-unknown-fg); }
 
@@ -570,6 +585,9 @@ a:hover {
 .tag-pill.Food-Drink { background: var(--tag-food-bg); color: var(--tag-food-fg); border-color: var(--tag-food-bd); }
 .tag-pill.Void-Fragment { background: var(--tag-void-bg); color: var(--tag-void-fg); border-color: var(--tag-void-bd); }
 .tag-pill.Mote { background: var(--tag-mote-bg); color: var(--tag-mote-fg); border-color: var(--tag-mote-bd); }
+.tag-pill.Possible-BIS { background: var(--tag-bis-bg); color: var(--tag-bis-fg); border-color: var(--tag-bis-bd); }
+.tag-pill.Weapon { background: var(--tag-weapon-bg); color: var(--tag-weapon-fg); border-color: var(--tag-weapon-bd); }
+.tag-pill.Equipment { background: var(--tag-equipment-bg); color: var(--tag-equipment-fg); border-color: var(--tag-equipment-bd); }
 .tag-pill.Sell { background: var(--tag-sell-bg); color: var(--tag-sell-fg); border-color: var(--tag-sell-bd); }
 .tag-pill.Unknown { background: var(--tag-unknown-bg); color: var(--tag-unknown-fg); border-color: var(--tag-unknown-bd); }
 .tag-pill.Pending { background: rgba(255,255,255,0.06); color: var(--text-muted); border-color: var(--border); }

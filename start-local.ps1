@@ -101,6 +101,9 @@ try {
                 $hasTradeskillFlag = [bool]($html -match 'This item can be used in tradeskills')
                 $hasFoodDrink = [bool]($html -match 'This is a (?:meal|snack|banquet|feast|drink|whistle wetter|refreshing drink|miraculous)')
                 $hasContainer = [bool]($html -match 'Capacity:\s*\d+')
+                $dmgVal = if ($html -match '\bDMG:\s*(\d+)') { [int]$Matches[1] } else { 0 }
+                $delayVal = if ($html -match 'Atk\s*Delay:\s*(\d+)') { [int]$Matches[1] } else { 0 }
+                $hasSlot = [bool]($html -match 'Slot:\s*[A-Z]')
                 $bodyObj = @{
                     found          = $true
                     url            = $targetUrl
@@ -108,6 +111,9 @@ try {
                     tradeskillFlag = $hasTradeskillFlag
                     foodDrinkFlag  = $hasFoodDrink
                     containerFlag  = $hasContainer
+                    weaponDmg      = $dmgVal
+                    weaponDelay    = $delayVal
+                    hasEquipSlot   = $hasSlot
                 }
             } catch {
                 $bodyObj = @{ found = $false; url = $targetUrl }

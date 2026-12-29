@@ -20,6 +20,9 @@ Every non-empty item is evaluated (with `+N` upgrade suffixes stripped so `+N` i
 | **Food/Drink** | Meals, snacks, banquets, drinks, and alcohol detected from wiki stat blocks & categories |
 | **Void Fragment** | Items matching `Void Fragment` |
 | **Mote** | Items matching `Mote` / `Motes` |
+| **Weapon** | Items with `DMG` & `Atk Delay` (computes `Ratio = DMG / Delay`; tagged as Weapon instead of Equipment) |
+| **Possible BIS** | Weapons with `Ratio > 0.8` |
+| **Equipment** | Non-weapon equippable gear (`Slot:` stat block or Equipment category) |
 | **Sell** | Verified item with none of the above tags |
 | **Unknown** | Not found on `eqlwiki.com`, `eqlegendstools.com`, or (in local mode) `p99.funcamp.net` — includes quick links to EQLWiki Search, P99 Wiki, Allakhazam, and Google |
 
